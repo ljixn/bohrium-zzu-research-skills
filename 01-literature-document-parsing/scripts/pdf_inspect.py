@@ -10,15 +10,20 @@ import argparse
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 
 def optional_fitz():
     try:
-        import fitz
-        return fitz
+        import pymupdf
+        return pymupdf
     except ImportError:
-        return None
+        try:
+            import fitz
+            return fitz
+        except ImportError:
+            return None
 
 
 def inspect(pdf_path: Path, output_dir: Path, columns: int = 0):
@@ -59,8 +64,13 @@ def inspect(pdf_path: Path, output_dir: Path, columns: int = 0):
         })
     renderer = shutil.which("pdftoppm")
     if renderer:
-        subprocess.run([renderer, "-png", "-r", "144", str(pdf_path), str(output_dir / "page")],
-                       capture_output=True, timeout=90, check=False)
+        try:
+            result = subprocess.run([renderer, "-png", "-r", "144", str(pdf_path), str(output_dir / "page")],
+                                    capture_output=True, timeout=90, check=False)
+            if result.returncode != 0 or not any(output_dir.glob("page-*.png")):
+                warnings.append(f"pdftoppm did not produce a real page preview (exit code {result.returncode}).")
+        except subprocess.TimeoutExpired:
+            warnings.append("pdftoppm timed out; no complete visual preview is claimed.")
     else:
         warnings.append("pdftoppm unavailable; no visual preview was produced. Use the provided pdf-render-tool.")
     if any(len(page["text"].strip()) < 20 for page in pages):
@@ -78,10 +88,16 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--columns", type=int, default=0, choices=[0, 1, 2])
     args = parser.parse_args()
-    result = inspect(Path(args.pdf), Path(args.output), args.columns)
+    try:
+        result = inspect(Path(args.pdf), Path(args.output), args.columns)
+    except (OSError, RuntimeError, ValueError) as exc:
+        Path(args.output).mkdir(parents=True, exist_ok=True)
+        result = {"status": "failed", "error": f"{type(exc).__name__}: {exc}",
+                  "pages": [], "warnings": ["PDF inspection failed; no extraction or preview is claimed."]}
     (Path(args.output) / "pdf_layout.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({"status": result["status"], "pages": len(result["pages"]), "warnings": result["warnings"]}, ensure_ascii=False))
+    return 2 if result["status"] == "failed" else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

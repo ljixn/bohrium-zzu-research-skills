@@ -1,5 +1,5 @@
 ---
-name: literature-document-parsing-v2
+name: literature-document-parsing-layout-audit-v3
 description: Parse the actual scientific PDF into source-traceable text and structure, including columns, captions, tables, formulas and references. Use for PDF reading-order recovery, page-level evidence, OCR triage, and editable Markdown/HTML/JSON output. Requires the running Agent to inspect the real material; never answers from a filename or a pre-extracted sample.
 ---
 
@@ -13,17 +13,17 @@ The Agent supplies layout and semantic judgment. Scripts preserve evidence and v
 
 ## Required workflow
 
-1. Run `python scripts/run.py prepare --input /input --work-dir /app/work` immediately.
+1. Run `python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work` immediately. Use the actual PDF discovered in the manifest, not a guessed filename.
 2. Read `/app/work/material_manifest.json`. Read `environment/resources.yaml` at the recorded location to locate the provided pdf-text-tool, pdf-render-tool, OCR and scientific Python tools. If a different tool is available, record its actual name/version. Never claim an unobserved dependency or OCR result.
-3. Read the actual PDF. For block coordinates and PNGs, run `python scripts/pdf_inspect.py --pdf <actual-pdf> --output /app/work/pdf`. Its `candidate_reading_order` is a hypothesis only. If the local helper reports a missing dependency, use the tools declared in `environment/resources.yaml` to obtain coordinates and real page renderings; do not silently downgrade to plain text. Inspect every page image for multi-column documents, captions spanning columns, headers, footers, formulas and scanned content.
+3. Read the actual PDF. Run `python /skills/weekly-skill/scripts/pdf_workflow.py --pdf <actual-pdf-from-manifest> --manifest /app/work/material_manifest.json --work-dir /app/work --output /app/output`. It produces candidate blocks with real page/bbox, table and superscript/formula candidates, actual page PNGs under `/app/output/previews`, `document.md`, and `parsing_review.json`. Its candidate reading order is a hypothesis only. If it reports a missing dependency or failed rendering, use tools declared in `environment/resources.yaml`; do not silently downgrade to plain text or claim a preview.
 4. Reconstruct the body in reading order using coordinates and visual evidence. Keep each page separate before merging cross-page paragraphs. Do not sort columns by label, split every line at the page midpoint, or combine independent paragraphs. Use `pdf_inspect.py --columns 2` only after a two-column layout has been observed, then correct cross-column blocks explicitly.
 5. Preserve verbatim text in source blocks. For every output section, table, formula and caption, record source file, true PDF page (1-based), coordinates when known, source-provided id, and a supporting quote. Generated `block_id` is a local pointer, never a JATS id or original page label. A `page: null` means unknown; never invent a page number from word count.
 6. Use the supplied OCR tool only on pages with little/no text or visible unrecognized content, or when the task requests OCR; a text layer alone does not require redundant OCR of every page. Record resolution, language, engine and affected page. Visually compare a sample of OCR output, especially subscripts, superscripts, Greek letters and math. State any unresolved characters explicitly.
 7. Represent tables by rows/cells, retaining multi-row/multi-column header relationships and original numeric text. Do not infer merged cells or scientific meaning from formatting alone. For formulas, preserve raw glyphs or LaTeX exactly as supported by evidence and link the formula number where visible.
 8. Write `/app/work/semantic_draft.json` using the schema below. If a current contract is available, `contract_fields` must match it and `result` must contain every requested field. Otherwise use the honest general envelope; do not call legacy fields an official contract.
-9. Run `python scripts/run.py finalize --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --output /app/output`.
+9. Run `python /skills/weekly-skill/scripts/run.py finalize --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --output /app/output`.
 10. Read `/app/output/validation.json`; fix genuine errors by updating the draft, not by fabricating evidence. Save the best honest partial result before further refinement. Copy actual rendered artifacts into `/app/output` only when they exist.
-11. Save `/app/output/document.md` as an editable reading-order reconstruction, and `/app/output/parsing_review.json` with the page/block coverage, reading-order, table, formula, glyph and OCR checks actually performed. Record unchecked or unavailable items explicitly. Preserve the real page and bounding box with every key block. Do not claim previews, OCR or a visual audit when no corresponding artifact exists.
+11. Correct the generated `/app/output/document.md` after inspecting every real preview, especially full-width headings before column regions, cross-page paragraphs, repeated edge lines, tables and formulas. Save `/app/output/parsing_review.json` with the page/block coverage, reading-order, table, formula, glyph and OCR checks actually performed. Record unchecked or unavailable items explicitly. Preserve the real page and bounding box with every key block. Do not claim previews, OCR or a visual audit when no corresponding artifact exists.
 
 ## Semantic draft integration contract
 

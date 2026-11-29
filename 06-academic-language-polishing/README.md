@@ -7,17 +7,25 @@
 需要 Python 3.10+，辅助脚本仅使用标准库。在本题目录执行：
 
 ```bash
-python scripts/run.py prepare --input /input --work-dir /app/work
+python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work
 ```
 
 Agent 读取实际 `/input/case.json`、`/input/task.md`、稿件、术语表及 `output_contract`，阅读 `/app/work/material_manifest.json` 与 `source_blocks.json`，完成 `/app/work/semantic_draft.json`。把完整稿写入 `/app/output/polished_manuscript.<原格式扩展名>` 后，执行：
 
 ```bash
-python scripts/polishing_review.py --original /input/manuscript.md --polished /app/output/polished_manuscript.md --output /app/work/mechanical_polishing_review.json
-python scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
+python /skills/weekly-skill/scripts/polishing_review.py --original /input/manuscript.md --polished /app/output/polished_manuscript.md --output /app/work/mechanical_polishing_review.json
+python /skills/weekly-skill/scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
 ```
 
 检查命令中的路径应替换为本次真实文件；发现受保护数字、公式或引用变化时会返回非零状态。机械检查后，Agent 将实际完成的术语、限定词、否定、因果、缩写、文体和双语质量复核写入 `/app/output/polishing_review.json`，不能把脚本未检查的语义项标成通过。
+
+当前版本先写 `/app/work/coverage_ledger.json`：每个源段都有 `polished/unchanged/unresolved` 状态、完整真实原文和改文；逐处修改必须指向对应覆盖块。另附 `semantic_review`，逐项记录限定词/否定/因果、缩写与符号、目标文体、双语质量的实际复核（`reviewed`、`not_applicable` 或 `issues_found` 加说明）。保存完整稿后运行：
+
+```bash
+python /skills/weekly-skill/scripts/polishing_coverage.py --original <真实原稿> --polished /app/output/polished_manuscript.md --ledger /app/work/coverage_ledger.json --source-blocks /app/work/source_blocks.json --output /app/output/coverage_review.json
+```
+
+漏字、漏段、重复段号、错绑修改、标为润色却没有修改记录、术语冲突未解决、语义审查缺失都会使校验返回非零。必要的长句拆分和句法重组允许进行，但要在 ledger 中解释拆分并逐块覆盖。受保护检查覆盖数字、常见数值单位、引用、LaTeX 交叉引用、行内/多行公式和常见科学标识符；合法拆段不再仅因段数变化失败。所有匹配只用于发现风险，不代表语法或语义正确。
 
 ## 字段与产物
 

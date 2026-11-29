@@ -1,4 +1,4 @@
-# 02 文献翻译：第二版
+# 02 文献翻译：第三版
 
 ## 这版做什么
 
@@ -11,7 +11,7 @@
 在此 Skill 目录执行：
 
 ```bash
-python scripts/run.py prepare --input /input --work-dir /app/work
+python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work
 ```
 
 然后按 `SKILL.md` 读取 `/app/work/material_manifest.json`、原文和 `/input/task.md`，
@@ -19,11 +19,15 @@ python scripts/run.py prepare --input /input --work-dir /app/work
 `/app/work/semantic_draft.json`。最后执行：
 
 ```bash
-python scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
+python /skills/weekly-skill/scripts/translation_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --output /app/output --finalize
 ```
 
 `prepare` 不是“一键翻译”。中间必须由 Agent 做语义工作。最终得到
 `result.json`、`validation.json`、`run_log.txt`、完整双语 `translation.md` 和 `translation_review.json`。
+
+第三版审计会阻止漏段、重复段、空译文、源文不符、数字/公式/单位/URL/DOI 缺漏被当作完整翻译。正常引用本地化与“Figure→图”只是人工核对警告。术语表目标译名未覆盖所有实际出现位置时是阻断错误；如确需变体，必须在 `variant_blocks` 中逐个填写真实块 ID 和已复核的理由，不能用无来源的豁免绕过检查。若契约字段不叫 `segments`，通过 `--segments-json /app/work/segments.json` 提供同一对齐数组，不修改官方字段。缺漏时使用 `--allow-partial` 保存并标记部分完成，不能宣称成功。
+
+若任务明确排除了参考文献或某些辅助字段，用 `/app/work/coverage.json` 对**所有**源块逐项登记 `translate` / `excluded` / `unresolved`；排除项必须写明 `reason` 和实际 `task_basis`，并在审计命令中增加 `--coverage-json /app/work/coverage.json`。不要删改原 manifest 或把术语表误当成正文漏译。
 
 ## 相比第一版的改动
 

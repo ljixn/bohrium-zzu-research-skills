@@ -143,6 +143,7 @@ def finalize(manifest_path: Path, draft_path: Path | None, output: Path):
     case_id = manifest.get("case_id")
     errors = []
     warnings = list(manifest.get("warnings", []))
+    final_status = "failed"
     result = failure_result(case_id, "No semantic draft was finalized. Preparation alone is not a completed answer.")
     if draft_path is not None:
         try:
@@ -153,7 +154,12 @@ def finalize(manifest_path: Path, draft_path: Path | None, output: Path):
             if not errors:
                 result = make_result(draft, manifest)
                 if draft["status"] != "success":
-                    result.setdefault("status", draft["status"])
+                    if result.get("status") not in (None, "success", draft["status"]):
+                        errors.append("Draft status conflicts with the status stored in result.")
+                    result["status"] = draft["status"]
+                elif result.get("status") in {"partial", "failed"}:
+                    errors.append("Draft status conflicts with the status stored in result.")
+                final_status = draft["status"]
         except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
             errors.append(f"Cannot finalize semantic draft: {type(exc).__name__}: {exc}")
     else:
@@ -166,7 +172,7 @@ def finalize(manifest_path: Path, draft_path: Path | None, output: Path):
     ]
     validation = {
         "schema_version": "2.0",
-        "status": "failed" if errors else ("partial" if warnings or result.get("status") == "partial" else "success"),
+        "status": "failed" if errors else ("partial" if final_status == "partial" else final_status),
         "case_id": case_id,
         "official_contract_status": manifest.get("output_contract_status"),
         "checks": checks, "errors": errors, "warnings": warnings,

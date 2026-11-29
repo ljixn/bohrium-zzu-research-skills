@@ -1,4 +1,4 @@
-# 08 引言与相关工作写作（第二版）
+# 08 引言与相关工作写作
 
 ## 这版解决什么
 
@@ -9,16 +9,24 @@
 在本题目录执行，Python 3.10+，无需安装第三方包：
 
 ```powershell
-python scripts/run.py prepare --input /input --work-dir /app/work
+python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work
 ```
 
 Agent 读取真实任务、输出契约和 `/app/work/source_blocks.json`，完成证据映射、写作和引用核对，写入 `/app/work/semantic_draft.json`，再执行：
 
 ```powershell
-python scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
+python /skills/weekly-skill/scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
 ```
 
 `SKILL.md` 给出没有官方字段时的草稿示例；这些示例字段不是官方 schema。若案例提供 `output_contract`，以它为准。
+
+先建立 `/app/work/claim_ledger.json`：`references` 把数字或作者—年份引用绑定到实际题名、作者、年份及逐字元数据来源；空文献库如实为 `[]`。比较矩阵逐篇给出问题、方法、数据、假设、评价和局限六个维度，每格都带证据，或标为 `not_reported` 并说明实际查阅范围。成稿中每个外部工作、比较、空白和贡献论断都记录实际短引、引用及来源证据；贡献还必须标明当前稿件定位、对应实验/图表证据及其回应的空白编号。保存完整稿后执行：
+
+```bash
+python /skills/weekly-skill/scripts/writing_review.py --manuscript /app/output/manuscript.md --ledger /app/work/claim_ledger.json --source-blocks /app/work/source_blocks.json --output /app/output/writing_review.json
+```
+
+这能阻止缺比较矩阵、伪造原文短引、无依据空白、引用不在成稿/文献表中以及贡献未绑定证据，但不能替代 Agent 对引用语义、主题比较质量和覆盖完整性的人工复核。
 
 ## 会得到什么
 

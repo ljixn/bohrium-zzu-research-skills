@@ -1,5 +1,5 @@
 ---
-name: nanopublication-evidence-workflow
+name: nanopublication-evidence-audit-v3
 description: Create machine-readable, atomic scientific assertions with minimally sufficient evidence and complete provenance from actual supplied literature. Use when an Agent must separate claims, bind each to genuine support, distinguish direct evidence from inference, and report conflicts rather than blindly splitting sentences.
 ---
 
@@ -22,7 +22,7 @@ invent assertions, identifiers, or publication metadata.
 ### 1. Read the actual case and material
 
 ```bash
-python scripts/run.py prepare --input /input --work-dir /app/work
+python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work
 ```
 
 Read `/input/task.md`, `/app/work/material_manifest.json`, and
@@ -81,15 +81,27 @@ Write `/app/work/semantic_draft.json` with `case_id`, `status`, `result`,
 `result` may contain `assertions`, `evidence`, `provenance`, and `quality_check`.
 Each assertion should identify its subject/predicate/object or faithful natural
 language statement, type, evidence IDs, original source anchors, and review
-status. Each `evidence` item must have a real `block_id`, exact `quote`, and
-`supports` describing the assertion/evidence it supports.
+status. Include `confidence_rationale`, and explicit subject/predicate/object or
+a documented reason to use a faithful natural-language statement. Each
+`evidence` item must have a real `block_id`, exact `quote`, and `supports`
+describing the assertion/evidence it supports. Prefer explicit `assertion_id`
+and `evidence_id` on each evidence record; one evidence ID cannot be silently
+reused by an unrelated assertion. An evidence ID in `result` must have its own
+exact `quote`, not only an unlocated block ID. Record direct and inferred
+evidence separately. Record real conflicts in `quality_check.conflicts` with
+`assertion_ids`, relevant `evidence_ids`, and `description`; keep different
+samples, sources and conditions distinct rather than merging their results.
+When both the draft envelope and `result.evidence` contain the same binding,
+their block, exact quote and relation must agree; they need not duplicate the
+record with different content. Evidence linked to an assertion through
+`assertions-json` still needs an explicit `assertion_id` binding and exact quote.
 
 With a supplied contract, use its exact fields and list them in
 `contract_fields`. Status/evidence/change metadata belongs only in designated
 result fields or separate supporting artifacts as task.md requires. Then run:
 
 ```bash
-python scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
+python /skills/weekly-skill/scripts/nanopub_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --output /app/output --finalize
 ```
 
 The finalizer checks case identity, source quotes and required field presence;
@@ -104,6 +116,19 @@ JSON is requested, write and parse it with the tools actually available and
 record the genuine validation outcome. Do not fabricate the 20-assertion sample
 or claim that one was produced; when useful for public reuse, document only
 actual synthetic interface examples in the README.
+
+The audit also writes reusable `/app/output/nanopublications.json`, resolves
+assertion evidence IDs to verbatim source quotes and actual locators, and rejects
+unknown/missing evidence. It records confidence rationale and provenance gaps;
+mechanical checks do not prove scientific atomicity. With a different official
+field name, supply the actual assertion array through `--assertions-json` rather
+than changing the official result schema. Likewise, use `--evidence-json`,
+`--provenance-json`, `--quality-json` and `--rejected-json` when the actual
+contract stores those records under different field names. These explicit
+files supplement validation only; the original result must still retain every
+contract-required field. Repair issues and rerun, or use
+`--allow-partial` to preserve a clearly labelled partial result. Never use a
+passing local audit as evidence of a validated RDF URI or Trusty signature.
 
 ## Output review
 

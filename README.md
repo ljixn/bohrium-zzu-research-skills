@@ -1,6 +1,6 @@
 # Bohrium ZZU Research Skills
 
-本仓库公开玻尔高校挑战赛第二版的八个科研 Skill。每个目录均为可独立提交的 UTF-8 文本资源，含 `SKILL.md`、使用说明和必要的 Python 辅助脚本。
+本仓库公开玻尔高校挑战赛第三版的九个科研 Skill。每个目录均为可独立提交的 UTF-8 文本资源，含 `SKILL.md`、使用说明和必要的 Python 辅助脚本。
 
 ## 作品目录
 
@@ -9,6 +9,7 @@
 | 01 文献文档解析 | `01-literature-document-parsing/` |
 | 02 文献翻译 | `02-literature-translation/` |
 | 04 Nanopublication | `04-nanopublication/` |
+| 05 文献知识图谱构建 | `05-literature-knowledge-graph/` |
 | 06 学术语言润色 | `06-academic-language-polishing/` |
 | 07 参考文献与引用管理 | `07-reference-citation-management/` |
 | 08 引言与相关工作写作 | `08-introduction-related-work/` |

@@ -11,10 +11,12 @@ Write usable academic prose **from the supplied evidence**, and preserve a separ
 
 The real `/input/task.md` and original `output_contract` determine the required schema, language, length, venue and citation style. The field names below are a fallback integration structure only.
 
+Save a complete or clearly bounded partial manuscript, claim ledger and semantic draft within the first third of the budget. Source inventory and citation review must improve those saved deliverables, not replace them.
+
 ## 1. Inventory and contract
 
 ```bash
-python scripts/run.py prepare --input /input --work-dir /app/work
+python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work
 ```
 
 Read `material_manifest.json` and `source_blocks.json`. Identify the current manuscript versus cited literature, reference lists, author-year or numeric citation mappings, supplementary material, figures/tables and target audience. Keep each paper distinct by supplied source ID, DOI, title and authors when present; never transfer results between similarly named papers.
@@ -28,6 +30,12 @@ For each useful source, record its actual bibliographic metadata, evidence `bloc
 Support both numeric citations such as `[2]` and author-year citations such as `(Li et al., 2024)` or `Li et al. (2024)`. Resolve them through the **supplied reference list or citation map**, not lexical similarity alone. Preserve the task-requested style; if style is unknown, retain the manuscript's existing convention and disclose this. Record ambiguous, unmatched and unused references rather than guessing.
 
 Organize related work by a meaningful comparison dimension (problem setting, method family, data regime, assumptions or evaluation), not by paper chronology. Compare trade-offs only where the evidence supports them.
+
+Write `/app/work/claim_ledger.json` before drafting. Its `references` array resolves every actually used numeric or author-year marker to the supplied title, authors and year, with verbatim `metadata_evidence`; missing fields stay missing and carry `missing_metadata_reason`. An actually empty reference set is represented by `[]`, never omitted or populated from memory.
+
+Its `comparison_matrix` has one row per compared work with its resolved `citation` and a `dimensions` object containing exactly `problem`, `method`, `data`, `assumptions`, `evaluation`, `limitations`. Each cell has `value` and verbatim `block_id`/`quote` evidence, or `value: not_reported` plus the actual inspected `scope`. Never infer an unstated limitation from a missing sentence. Use these shared dimensions to write thematic synthesis and trade-offs, not a sequence of one-paper summaries.
+
+Its `claims` entries classify every external-work, comparison, research-gap and contribution sentence. Each records the exact eventual `manuscript_excerpt`, actual citation/current-manuscript locator, verbatim evidence `block_id`/`quote`, and limitations. Contributions additionally use `source_locator`, evidence with `source_role: current_manuscript`, and `gap_claim_indices` linking them to the addressed gap. A gap cites `basis_claim_indices` plus a bounded `inference`, or is explicitly bounded as a limitation; author synthesis is labelled with its reasoning rather than disguised as a reported result.
 
 ## 3. Draft the five linked components
 
@@ -63,12 +71,20 @@ Save `/app/work/semantic_draft.json`:
 
 When `output_contract` exists, map the content to its exact fields and types, retain all required fields, and set `contract_fields` to its required top-level names. Do not use an old example's fields as a substitute. Explicitly map status, sources, uncertainties and changes into contract-designated fields; when the contract has no such fields, retain them in the accompanying audit file rather than assuming the finalizer preserves the outer envelope.
 
-Always save the complete editable manuscript as `/app/output/manuscript.<requested editable extension>` (or `.md` when unspecified), not only excerpts. Save `/app/output/citation_audit.json` with resolved and unresolved citations, claim-to-reference mappings, research-gap support and contribution evidence. Link both in the actual result or its designated artifact fields, and re-read the saved manuscript.
+Always save the complete editable manuscript as `/app/output/manuscript.<requested editable extension>` (or `.md` when unspecified), not only excerpts. Save `/app/output/citation_audit.json` with resolved and unresolved citations, claim-to-reference mappings, research-gap support and contribution evidence. Link both in the actual result or its designated artifact fields, and re-read the saved manuscript. Preserve the manuscript and claim ledger even if finalization later fails.
+
+Audit the saved artifact rather than reviewing only an outline:
+
+```bash
+python /skills/weekly-skill/scripts/writing_review.py --manuscript /app/output/manuscript.<ext> --ledger /app/work/claim_ledger.json --source-blocks /app/work/source_blocks.json --output /app/output/writing_review.json
+```
+
+Resolve omissions or report them honestly. With `--source-blocks`, this also rejects invented quotes and unknown evidence IDs; without it the report explicitly says source-quote validation was not performed. It cannot establish whether a source genuinely supports the sentence; the Agent must inspect every source quote, citation and metadata item.
 
 ## 5. Finalize and human-quality checks
 
 ```bash
-python scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
+python /skills/weekly-skill/scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
 ```
 
 The script checks source pointers, verbatim quotes, case ID and declared required fields. It cannot establish citation correctness, logical support or originality; the Agent must manually cross-check every citation, contribution, comparison and research-gap inference. Re-run after fixing errors. A partial result must state precisely which claims or sections lack evidence.

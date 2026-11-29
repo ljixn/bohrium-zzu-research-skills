@@ -27,6 +27,10 @@ TEXT_SUFFIXES = {".txt", ".md", ".tex", ".bib", ".json", ".xml", ".csv", ".tsv",
                  ".js", ".ts", ".sh", ".sql"}
 SKIP_NAMES = {"case.json", "task.md", "semantic_draft.json", "result.json",
               "validation.json", "run_log.txt", "material_manifest.json"}
+INLINE_CONTAINERS = {"materials", "files", "items", "documents", "papers",
+                     "references", "resources", "inputs", "attachments"}
+METADATA_FIELDS = ("title", "authors")
+DOCUMENT_KEYS = ("document_id", "documentId", "paper_id", "paperId")
 
 
 def atomic_write(path: Path, content: str) -> None:
@@ -61,6 +65,8 @@ def text_value(value) -> str:
 
 def case_id_of(value):
     if isinstance(value, dict):
+        if isinstance(value.get("case"), list):
+            return case_id_of(value["case"])
         for key in ("case_id", "caseId", "id"):
             if isinstance(value.get(key), (str, int)) and str(value[key]).strip():
                 return str(value[key]).strip()
@@ -77,13 +83,43 @@ def resolve_case(root: Path):
         case = load_json(path)
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         return None, path, [f"Cannot read case.json: {type(exc).__name__}: {exc}"]
-    if isinstance(case, list) and len(case) == 1:
+    while isinstance(case, list) and len(case) == 1:
         case = case[0]
-    if isinstance(case, dict) and isinstance(case.get("case"), dict):
-        case = case["case"]
-    if not isinstance(case, dict):
+    resolved = case["case"] if isinstance(case, dict) and "case" in case else case
+    if isinstance(resolved, list) and len(resolved) == 1:
+        resolved = resolved[0]
+    if not isinstance(resolved, dict):
         return case, path, ["The case is not one JSON object. Follow task.md for a multi-case run; do not silently select the first item."]
     return case, path, []
+
+
+def case_layers(case):
+    """Keep both an outer transport envelope and its inner case object."""
+    layers = []
+
+    def visit(value, label):
+        if id(value) in {id(item[0]) for item in layers}:
+            return
+        layers.append((value, label))
+        if isinstance(value, list):
+            visit(value[0], label + "[0]")
+        elif isinstance(value, dict) and isinstance(value.get("case"), (dict, list)):
+            visit(value["case"], label + ".case")
+
+    if isinstance(case, dict) and isinstance(case.get("case"), list):
+        visit(case["case"], "case.case")
+        visit(case, "case")
+    else:
+        visit(case, "case")
+    return layers
+
+
+def document_id_of(value):
+    if isinstance(value, dict):
+        for key in DOCUMENT_KEYS:
+            if isinstance(value.get(key), (str, int)) and str(value[key]).strip():
+                return str(value[key]).strip()
+    return None
 
 
 def iter_references(value, prefix="case"):
@@ -92,7 +128,10 @@ def iter_references(value, prefix="case"):
         for key, item in value.items():
             path = f"{prefix}.{key}"
             normalized = key.lower().replace("-", "_")
-            if normalized in {"path", "file", "filename", "file_path", "source_file",
+            inline_object = normalized == "path" and any(
+                field in value for field in ("text", "content", "source_text", "body",
+                                             "full_text", "document_text", "paper_text"))
+            if not inline_object and normalized in {"path", "file", "filename", "file_path", "source_file",
                               "material", "manifest", "pdf", "xml", "bib",
                               "files", "materials", "documents", "papers", "references",
                               "paper", "document"} and isinstance(item, str):
@@ -199,31 +238,54 @@ def nested_blocks(value, label, inherited=None):
     own.pop("paragraph_id", None)
     for key, destination in (("paragraph_id", "paragraph_id"), ("source_id", "source_id"),
                              ("page_number", "page"), ("page", "page"), ("bbox", "bbox"),
-                             ("section", "section"), ("chapter", "chapter")):
+                             ("section", "section"), ("chapter", "chapter"),
+                             ("document_id", "document_id"), ("documentId", "document_id"),
+                             ("paper_id", "paper_id"), ("paperId", "paper_id"),
+                             ("source_file", "source_file")):
         if key in value and value[key] is not None:
+            if destination == "source_file" and not isinstance(value[key], str):
+                continue
             own[destination] = value[key]
     for key in ("id", "segment_id", "chunk_id"):
         if key in value and isinstance(value[key], (str, int)):
             own["source_id"] = str(value[key])
             if key in {"id", "segment_id"} and "paragraph_id" not in own:
                 own["paragraph_id"] = str(value[key])
-    for key in ("pages", "paragraphs", "paras", "segments", "chunks",
-                "sections", "chapters", "items", "children", "content"):
+    for key in ("path", "file", "filename", "file_path"):
+        if isinstance(value.get(key), str) and any(
+                field in value for field in ("text", "content", "source_text", "body")):
+            own["source_file"] = value[key]
+            own["inline_file_label"] = value[key]
+            break
+    if "inline_file_label" in inherited and own.get("source_file") == label:
+        own["source_file"] = inherited["inline_file_label"]
+    result = []
+    for key in (*INLINE_CONTAINERS, "pages", "paragraphs", "paras", "segments", "chunks",
+                "sections", "chapters", "children"):
         if key in value and isinstance(value[key], (list, dict)):
-            result = []
-            for index, item in enumerate(value[key] if isinstance(value[key], list) else [value[key]], 1):
+            children = value[key] if isinstance(value[key], list) else [value[key]]
+            for index, item in enumerate(children, 1):
                 result.extend(nested_blocks(item, f"{label}.{key}.{index}", own))
-            if result:
-                return result
-    for key in ("text", "source_text", "body", "full_text", "document_text", "paper_text"):
+    for key in ("text", "source_text", "body", "full_text", "document_text", "paper_text",
+                "content", "manuscript", "latex"):
         if isinstance(value.get(key), (str, list, dict)):
-            result = nested_blocks(value[key], f"{label}.{key}", own)
-            if result:
-                return result
-    text = text_value(value)
-    if not text.strip():
-        return []
-    return [{"block_id": label, "text": text, **own}]
+            if key in {"manuscript", "latex"} and isinstance(value[key], dict) and not any(
+                    field in value[key] for field in ("text", "content", "source_text", "body")):
+                continue
+            result.extend(nested_blocks(value[key], f"{label}.{key}", own))
+    if result:
+        for block in result:
+            if own.get("inline_file_label"):
+                block["source_file"] = own["inline_file_label"]
+                block.pop("inline_file_label", None)
+        return result
+    for key in METADATA_FIELDS:
+        if key in value:
+            text = text_value(value[key])
+            if text.strip():
+                result.append({"block_id": f"{label}.{key}", "text": text,
+                               "kind": "metadata", **own})
+    return result
 
 
 def text_blocks(text, label, origin=None, synthetic_pages=False):
@@ -294,7 +356,11 @@ def read_material(path: Path, root: Path, work_dir: Path, warnings):
         warnings.append(f"Material exceeds {MAX_TEXT_CHARS} characters: {relative}; split it before semantic processing.")
     if suffix == ".json":
         data = json.loads(raw)
-        blocks = nested_blocks(data, relative)
+        origin = {"source_file": relative}
+        document_id = document_id_of(data)
+        if document_id:
+            origin["document_id"] = document_id
+        blocks = nested_blocks(data, relative, origin)
     elif suffix == ".xml":
         blocks = xml_blocks(path)
     elif suffix in {".csv", ".tsv"}:
@@ -329,7 +395,11 @@ def prepare(input_dir: Path, work_dir: Path):
         warnings.append("task.md not found; cannot claim that output fields are verified.")
     environment, environment_path = discover_environment(input_dir)
     materials = []
-    files = referenced_paths(case, input_dir) if isinstance(case, dict) else set()
+    layers = case_layers(case)
+    files = set()
+    for layer, _ in layers:
+        if isinstance(layer, dict):
+            files.update(referenced_paths(layer, input_dir))
     files = expand_manifest_references(files)
     supported_suffixes = TEXT_SUFFIXES | {".pdf"}
     files.update(path for path in input_dir.rglob("*")
@@ -366,17 +436,38 @@ def prepare(input_dir: Path, work_dir: Path):
             except Exception as exc:
                 warnings.append(f"Could not read {pdfs[0].name}: {type(exc).__name__}: {exc}")
     inline = []
-    if isinstance(case, dict):
+    for layer, layer_label in layers:
+        if not isinstance(layer, dict):
+            continue
+        layer_origin = {"source_file": layer_label}
+        layer_document_id = document_id_of(layer)
+        if layer_document_id:
+            layer_origin["document_id"] = layer_document_id
         for key in ("text", "full_text", "content", "document_text", "paper_text",
-                    "paragraphs", "pages", "segments", "chapters", "sections"):
-            if key in case:
-                inline.extend(nested_blocks(case[key], f"case.{key}"))
+                    "paragraphs", "pages", "segments", "chapters", "sections",
+                    *INLINE_CONTAINERS, *METADATA_FIELDS):
+            if key in layer:
+                inline.extend(nested_blocks(layer[key], f"{layer_label}.{key}", layer_origin))
+    seen_blocks = {}
+    for block in inline:
+        block_id = block["block_id"]
+        if block_id in seen_blocks:
+            previous = seen_blocks[block_id]
+            if (previous.get("text"), previous.get("source_file")) != (block.get("text"), block.get("source_file")):
+                warnings.append(f"Duplicate inline block_id requires review: {block_id}")
+            continue
+        seen_blocks[block_id] = block
+    inline = list(seen_blocks.values())
     contract = None
-    if isinstance(case, dict):
+    for layer, _ in reversed(layers):
+        if not isinstance(layer, dict):
+            continue
         for key in ("output_contract", "outputContract", "outputs", "output_schema"):
-            if key in case:
-                contract = case[key]
+            if key in layer:
+                contract = layer[key]
                 break
+        if contract is not None:
+            break
     manifest = {
         "manifest_version": "2.0", "case_id": case_id_of(case),
         "case_id_status": "from_input" if case_id_of(case) else "missing",
@@ -417,7 +508,10 @@ def source_map(manifest):
         mapping[block["block_id"]] = block
     for material in manifest.get("materials", []):
         for block in material.get("blocks", []):
-            mapping[block["block_id"]] = {**block, "source_file": material["path"]}
+            source = {**block, "source_file": material["path"]}
+            if material.get("document_id"):
+                source["document_id"] = material["document_id"]
+            mapping[block["block_id"]] = source
     return mapping
 
 

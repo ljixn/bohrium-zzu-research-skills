@@ -24,7 +24,7 @@ def main():
     manifest = Path(args.manifest) if args.manifest else Path(args.work_dir) / "material_manifest.json"
     validation = finalize(manifest, Path(args.draft) if args.draft else None, Path(args.output))
     print(f"Wrote result.json with local validation status: {validation['status']}")
-    return 0
+    return {"success": 0, "partial": 1, "failed": 2}.get(validation["status"], 2)
 
 
 if __name__ == "__main__":

@@ -1,20 +1,20 @@
-# 10 LaTeX 写作与编译（第二版）
+# 10 LaTeX 写作与编译（第三版）
 
 ## 改进
 
-第一版只把源码放入临时 `main.tex`，容易丢失 `.bib`、图片、模板和子文件。第二版把整个工程复制到工作区，识别真实入口，检查缺图与未解析引用，按需要执行 BibTeX/Biber 和多轮编译，最终保留可编辑源码、真实日志、PDF 与预览。
+第三版保留整个工程，安全处理真实 `{path,content}` 内联文件，拒绝穿越、绝对/盘符路径、符号链接及超限文件。工具发现 `environment/resources.yaml` 和 `PATH` 中的编译/渲染程序，支持显式引擎、嵌套入口与 BibTeX/Biber 路径；每轮移除旧 PDF，记录源码和 PDF 哈希、全部返回码与根因分类，始终保留可编辑源码和复现说明。
 
-依赖 Python 3.10+ 标准库，以及环境中声明的真实 TeX 引擎、参考文献工具和 PDF 渲染器；脚本不会安装或伪造编译器。主流程先运行 `python scripts/run.py prepare --input /input --work-dir /app/work`，再调用下面的工程工具，修改后重新编译，最后用 `python scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output`。
+依赖 Python 3.10+ 标准库，以及环境中声明的真实 TeX 引擎、参考文献工具和 PDF 渲染器；脚本不会安装或伪造编译器。主流程先运行 `python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work`，再调用下面的工程工具，修改后重新编译，最后用 `python /skills/weekly-skill/scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output`。
 
 ## 使用
 
 ```bash
-python scripts/latex_project.py --source <真实工程目录> --work-dir <工作目录> --output <输出目录>
+python /skills/weekly-skill/scripts/latex_project.py --source <真实工程目录> --work-dir /app/work/latex --output /app/output --resources <实际resources.yaml> --entry <声明入口> --engine <指定引擎>
 ```
 
-`compilation_report.json` 记录实际编译器、版本、命令、源码 SHA-256 和成功状态。只有每条必要命令成功且确实在入口对应目录产生非空 PDF，`compiled` 才是 `true`。没安装 TeX Live 时明确报告 `compiler_unavailable`。XeLaTeX 模板需选择相应引擎；嵌套入口、缺失 BibTeX/Biber 和预览失败均不会被算作真实编译通过。
+`compilation_report.json` 记录实际编译器、版本、命令、源码/PDF SHA-256、渲染状态和成功状态。只有每条必要命令成功且确实在入口对应目录新产生非空 PDF，`compiled` 才是 `true`。没安装 TeX Live 时明确报告 `compiler_unavailable`。Agent 必须实际查看逐页 PNG 后才可填写 `visual_review` 和 `visual_inspection_performed`。
 
-完整答题仍需 Agent 按 `SKILL.md` 修改源码、阅读报错、检查 PDF，再经过共用 `prepare → semantic_draft → finalize` 流程。没有真实官方隐藏案例，本包不声称已经获得比赛分数。
+完整答题仍需 Agent 按 `SKILL.md` 修改源码、阅读报错、检查 PDF，再经过共用 `prepare → semantic_draft → finalize` 流程。本机没有 TeX 引擎；控制流测试用明确标注的模拟编译器，只证明状态分支，不是实际 LaTeX 编译证据。
 
 ## 安全
 

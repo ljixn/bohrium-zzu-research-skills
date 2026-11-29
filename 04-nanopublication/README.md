@@ -1,4 +1,4 @@
-# 04 Nanopublication：第二版
+# 04 Nanopublication：第三版
 
 ## 解决什么
 
@@ -9,18 +9,22 @@
 ## 官方 Agent 中的使用方式
 
 ```bash
-python scripts/run.py prepare --input /input --work-dir /app/work
+python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work
 ```
 
 阅读 `/input/task.md`、材料清单和原文，确认实际 `output_contract`；按 `SKILL.md`
 建立来源信息、原子断言和证据关系，写 `/app/work/semantic_draft.json`，最后：
 
 ```bash
-python scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
+python /skills/weekly-skill/scripts/nanopub_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --output /app/output --finalize
 ```
 
 输出 `result.json`、`validation.json`、`run_log.txt`。如果没有实际语义草稿，会给出
 诚实的失败状态。直接证据与推论要分开，不能因 JSON 合法就声称断言正确。
+
+第三版把断言 ID、证据 ID、原文短引、页/段/行定位、来源元数据、置信度理由和拒绝候选连接为可复用 JSON。审计实际写出 `assertion_review.json` 和 `nanopublications.json`；未知证据、伪造短引、空断言与缺失来源不会被静默接受。语义原子性和证据充分性仍由 Agent 复核，不伪造 RDF URI、签名或验证记录。契约采用其他字段时，用 `--assertions-json` 提供断言数组，并用 `--evidence-json`、`--provenance-json`、`--quality-json`、`--rejected-json` 提供其他需要审计的记录，保留官方字段名。
+
+证据项推荐显式给出 `assertion_id`、`evidence_id`、`block_id`、逐字 `quote`、`relation`（`direct` / `indirect` / `inference` / `background`）与绑定依据；这能阻止一个证据被无提示复用到另一主体。跨来源冲突写入 `quality_check.conflicts`，包含真实断言/证据 ID 和原因，不合并不同样本或条件。
 
 ## 最小接口示意（虚构，非正式答案）
 

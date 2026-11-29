@@ -7,7 +7,7 @@ from html import unescape
 from xml.etree import ElementTree as ET
 
 NUMERIC = re.compile(r"[\[［【](\d+(?:\s*[-–—,，]\s*\d+)*)[\]］】]")
-AUTHOR_YEAR = re.compile(r"\b([A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]+)(?:\s+(?:et\s+al\.?|and|&)\s+[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]*)?\s*,?\s*\(?((?:19|20)\d{2}[a-z]?)\)?")
+AUTHOR_YEAR = re.compile(r"\b([A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]+)(?:\s+et\s+al\.?|(?:\s+(?:and|&)\s+[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]*))?\s*,?\s*\(?((?:19|20)\d{2}[a-z]?)\)?")
 PAREN_AUTHOR_YEAR = re.compile(r"[（(]([^()（）]{1,200}?(?:19|20)\d{2}[a-z]?[^()（）]{0,60})[）)]")
 
 
