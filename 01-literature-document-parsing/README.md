@@ -1,0 +1,30 @@
+# 01 文献文档解析（第二版）
+
+## 解决什么
+
+第一版主要读取 `case.json` 中的现成文本，无法真正读取外部 PDF，还会按字数估算页码。第二版改为：先列出真实材料，再读取 PDF、记录原页码和区块坐标、生成页面 PNG，要求 Agent 检查双栏与扫描页后输出结果。
+
+`pdf_inspect.py` 的坐标和双栏候选使用 PyMuPDF（`fitz`）；本机没有安装它时会如实提示，不会声称已经识别。PNG 渲染使用环境已有的 `pdftoppm`。官方评测环境应优先读取 `environment/resources.yaml`，使用赛事提供的 PDF/OCR 工具。
+
+## 一次完整运行
+
+```bash
+python scripts/run.py prepare --input /input --work-dir /app/work
+# Agent 阅读 task.md、真实 PDF 和材料，按 SKILL.md 写 /app/work/semantic_draft.json
+python scripts/run.py finalize --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --output /app/output
+```
+
+`prepare` 只是准备工作，不是完成答题。`finalize` 会验证 `case_id`、真实来源块 ID、证据引文和草稿结构；不验证“科学内容是否理解正确”，这需要 Agent 对照原文与页面预览检查。缺少草稿时会明确写出失败结果，不会使用示例答案补齐。
+
+## 文件
+
+- `SKILL.md`：官方 Agent 的英文执行手册。
+- `scripts/pdf_inspect.py`：可选 PDF 坐标提取、双栏候选和页面预览工具。
+- `scripts/run.py`：调用共用准备/校验工具。
+- `common/`：随本 Skill 一起提交的独立公共代码副本。
+
+限制：没有保证支持所有 PDF 字体、任意多栏、复杂合并单元格或 OCR 纠错；必须查看实际页面，并诚实标注无法还原的区域。
+
+## 最小接口示意（虚构，非正式答案）
+
+输入：`case.json` 含 `case_id` 和 `paper.pdf` 路径，`task.md` 指定需要解析的结构。调用上述 `prepare → pdf_inspect → Agent 逐页核验并写 semantic_draft.json → finalize`。示意结果包括 `result.json`（区块含真实页码和 bbox）、完整 `document.md`、`parsing_review.json` 及实际生成的页面 PNG。任何无法读取的页面必须标为 `partial` 并列出原因。

@@ -1,0 +1,55 @@
+# 06 学术语言润色
+
+这是一个证据保持型润色 Skill：交付完整可编辑稿、逐处修改说明、术语决策和真实复核记录。Agent 负责语义工作，脚本不会用固定词表或自动替换冒充润色。
+
+## 环境与调用
+
+需要 Python 3.10+，辅助脚本仅使用标准库。在本题目录执行：
+
+```bash
+python scripts/run.py prepare --input /input --work-dir /app/work
+```
+
+Agent 读取实际 `/input/case.json`、`/input/task.md`、稿件、术语表及 `output_contract`，阅读 `/app/work/material_manifest.json` 与 `source_blocks.json`，完成 `/app/work/semantic_draft.json`。把完整稿写入 `/app/output/polished_manuscript.<原格式扩展名>` 后，执行：
+
+```bash
+python scripts/polishing_review.py --original /input/manuscript.md --polished /app/output/polished_manuscript.md --output /app/work/mechanical_polishing_review.json
+python scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
+```
+
+检查命令中的路径应替换为本次真实文件；发现受保护数字、公式或引用变化时会返回非零状态。机械检查后，Agent 将实际完成的术语、限定词、否定、因果、缩写、文体和双语质量复核写入 `/app/output/polishing_review.json`，不能把脚本未检查的语义项标成通过。
+
+## 字段与产物
+
+- `case_id`：原样复制输入标识，没有时为 `null`。
+- `result`：按原 `output_contract` 精确填字段；没有契约时才采用 `SKILL.md` 中的透明候选结构。
+- `contract_fields`：声明契约要求的顶层字段，不得因通用外层而漏字段。
+- `evidence`：来源 `block_id`、原文短引及其支持的修改或决定。
+- `status`、`uncertainties`、`change_log`：实际状态、待确认项和修改记录，显式映射进契约指定位置；没有对应字段时保留于审查文件。
+- 默认输出：完整改稿、`polishing_review.json`、`result.json`、`validation.json`、`run_log.txt`；原始 `output_contract` 有要求时同时满足其产物要求。
+
+## 最小接口示意（虚构，非正式案例或评测结果）
+
+输入 `/input/case.json`：
+
+```json
+{"case_id":"demo-polish","output_contract":{"required":["case_id","polished_text","edits"]},"text":"The model may improves accuracy by 2%."}
+```
+
+输入 `/input/task.md`：`Polish the sentence while preserving its meaning.` 按上述方式调用 `prepare`，写入 `/app/work/semantic_draft.json`：
+
+```json
+{"case_id":"demo-polish","status":"success","contract_fields":["case_id","polished_text","edits"],"result":{"polished_text":"The model may improve accuracy by 2%.","edits":[{"original_text":"may improves","polished_text":"may improve","block_id":"<prepare 生成的真实块ID>","edit_type":"grammar","reason":"Correct the verb form after a modal."}]},"evidence":[{"block_id":"<同一真实块ID>","quote":"The model may improves accuracy by 2%.","supports":"grammar edit"}],"uncertainties":[],"change_log":[{"action":"grammar correction"}]}
+```
+
+将完整文字保存为 `/app/output/polished_manuscript.md`，完成复核后调用 `finalize`。示意输出：
+
+```json
+{"case_id":"demo-polish","polished_text":"The model may improve accuracy by 2%.","edits":[{"original_text":"may improves","polished_text":"may improve","block_id":"<真实块ID>","edit_type":"grammar","reason":"Correct the verb form after a modal."}]}
+```
+
+实际案例可能包含其他必填字段、Markdown/LaTeX、长文档或双语要求；不得复制此示意作为答案。
+
+## 适用范围与失败处理
+
+适用于语法、术语一致性、学术语体、最小编辑及中英文学术表达。纯内容问答不应触发全文改写。缺稿、乱码、术语表冲突或目标文体不明时保存诚实部分结果；机械检查报告非零状态时先核查受保护内容，不能宣称成功。公式和引文匹配不等于语义正确，术语表内部冲突保留并请求人工确认。本版本未运行官方固定案例，也不宣称已有官方成绩。
