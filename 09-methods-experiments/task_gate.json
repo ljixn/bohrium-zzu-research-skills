@@ -1,0 +1,12 @@
+{
+  "required_artifacts": ["methods.md", "experiments.md", "parameter_table.csv", "reproducibility_audit.json"],
+  "primary_artifacts": ["methods.md", "experiments.md"],
+  "json_rules": [
+    {
+      "path": "reproducibility_audit.json",
+      "case_id": true,
+      "status_in": ["passed"],
+      "equals": {"completion_status": "complete", "full_success": true}
+    }
+  ]
+}

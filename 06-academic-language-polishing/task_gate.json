@@ -1,0 +1,11 @@
+{
+  "required_artifacts": ["polished_manuscript.*", "coverage_review.json", "mechanical_review.json", "polishing_review.json", "review_gate.json"],
+  "primary_artifacts": ["polished_manuscript.*"],
+  "json_rules": [
+    {
+      "path": "polishing_review.json",
+      "status_in": ["review_complete"],
+      "required_true": ["reread_saved_manuscript"]
+    }
+  ]
+}

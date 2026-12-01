@@ -80,39 +80,69 @@ def parse_ris(text):
 
 
 def field_value(entry, *names):
-    fields = entry.get("fields", {})
+    """Read canonical JATS keys as well as BibTeX/RIS-tagged fields."""
+    fields = entry.get("fields", {}) if isinstance(entry.get("fields"), dict) else {}
     for name in names:
-        value = fields.get(name)
+        value = entry.get(name)
+        if value is None:
+            value = fields.get(name)
         if isinstance(value, list):
             return value[0] if value else None
-        if value:
+        if value is not None and str(value).strip():
             return value
     return None
 
 
 def authors(entry):
-    fields = entry.get("fields", {})
-    value = fields.get("AU", fields.get("A1"))
+    """Return converter-ready names without inventing or inverting JATS names."""
+    value = entry.get("authors")
+    if not value:
+        value = entry.get("author")
+    fields = entry.get("fields", {}) if isinstance(entry.get("fields"), dict) else {}
+    if not value:
+        value = fields.get("AU", fields.get("A1", fields.get("author")))
     if isinstance(value, list):
-        return [part.strip() for part in value if part.strip()]
-    value = fields.get("author")
-    if isinstance(value, list):
-        return [part.strip() for part in value if part.strip()]
+        result = []
+        for part in value:
+            if isinstance(part, dict):
+                surname = str(part.get("surname") or "").strip()
+                given = str(part.get("given_names") or part.get("given") or "").strip()
+                name = ", ".join(item for item in (surname, given) if item)
+                if name:
+                    result.append(name)
+            elif str(part).strip():
+                result.append(str(part).strip())
+        return result
+    if isinstance(value, dict):
+        return authors({"authors": [value]})
     return [part.strip() for part in re.split(r"\s+and\s+", str(value or "")) if part.strip()]
 
 
 def format_entry(entry, style):
     """Conservative field mapper; the Agent supplies the requested style details."""
-    fields = entry.get("fields", {})
     if style == "ris":
         tag_map = {"TY": "type", "AU": "author", "TI": "title", "PY": "year", "JO": "journal",
-                   "VL": "volume", "IS": "number", "SP": "pages", "DO": "doi", "UR": "url"}
+                   "VL": "volume", "IS": "issue", "SP": "pages", "DO": "doi", "UR": "url"}
         lines = []
         for tag, name in tag_map.items():
-            value = fields.get(name, fields.get(tag))
+            if tag == "AU":
+                value = authors(entry)
+            elif tag == "JO":
+                value = field_value(entry, "journal", "source", "booktitle", "JO", "JF", "T2")
+            elif tag == "IS":
+                value = field_value(entry, "issue", "number", "IS")
+            elif tag == "SP":
+                value = field_value(entry, "pages", "page_range", "SP", "fpage")
+                end_page = field_value(entry, "end_page", "EP", "lpage")
+                if value and end_page and "-" not in str(value):
+                    value = str(value) + "-" + str(end_page)
+            else:
+                value = field_value(entry, name, tag)
             if tag == "TY":
-                value = {"article": "JOUR", "book": "BOOK", "inproceedings": "CPAPER", "conference": "CPAPER",
-                         "phdthesis": "THES", "mastersthesis": "THES", "techreport": "RPRT"}.get(str(value or entry.get("type") or "").lower(), value or entry.get("type"))
+                value = {"article": "JOUR", "journal": "JOUR", "book": "BOOK",
+                         "inproceedings": "CPAPER", "conference": "CPAPER",
+                         "phdthesis": "THES", "mastersthesis": "THES", "techreport": "RPRT"}.get(
+                             str(value or "").lower(), value)
                 if not value:
                     raise ValueError("Missing RIS TY; do not guess the publication type")
             if isinstance(value, str) and tag == "SP" and "-" in value:
@@ -126,9 +156,13 @@ def format_entry(entry, style):
     names = authors(entry)
     year = field_value(entry, "year", "PY", "Y1")
     title = field_value(entry, "title", "TI", "T1")
-    venue = field_value(entry, "journal", "booktitle", "JO", "JF", "T2")
-    volume, issue = field_value(entry, "volume", "VL"), field_value(entry, "number", "issue", "IS")
-    pages, doi = field_value(entry, "pages", "SP"), field_value(entry, "doi", "DO")
+    venue = field_value(entry, "journal", "source", "booktitle", "JO", "JF", "T2")
+    volume, issue = field_value(entry, "volume", "VL"), field_value(entry, "issue", "number", "IS")
+    pages = field_value(entry, "pages", "page_range", "SP", "fpage")
+    end_page = field_value(entry, "end_page", "EP", "lpage")
+    if pages and end_page and "-" not in str(pages):
+        pages = str(pages) + "-" + str(end_page)
+    doi = field_value(entry, "doi", "DO")
     missing = [name for name, value in (("authors", names), ("year", year), ("title", title)) if not value]
     if missing:
         raise ValueError("Missing required conversion metadata: " + ", ".join(missing))
@@ -159,9 +193,14 @@ def format_entry(entry, style):
     if style == "gbt7714-2015":
         if len(names) > 3:
             raise ValueError("GB/T author truncation language requires Agent verification for more than three authors")
-        entry_type = str(entry.get("type") or "article").lower()
-        type_code = {"article": "J", "book": "M", "inproceedings": "C", "conference": "C",
-                     "phdthesis": "D", "mastersthesis": "D", "techreport": "R", "misc": "EB/OL"}.get(entry_type)
+        raw_type = entry.get("type") or field_value(entry, "TY")
+        entry_type = str(raw_type or "").strip().lower()
+        type_code = {"article": "J", "journal": "J", "jour": "J", "book": "M",
+                     "inproceedings": "C", "conference": "C", "cpaper": "C",
+                     "phdthesis": "D", "mastersthesis": "D", "thes": "D",
+                     "techreport": "R", "rprt": "R", "misc": "EB/OL"}.get(entry_type)
+        if not entry_type:
+            raise ValueError("Missing GB/T publication type; do not default unknown work to [J]")
         if not type_code:
             raise ValueError("Unsupported GB/T entry type requires Agent review: " + entry_type)
         result = ", ".join(names) + f". {title}[{type_code}]."
@@ -228,6 +267,7 @@ def main():
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"status": value["status"], "count": len(value.get("citations", value.get("entries", [])))}, ensure_ascii=False))
+    return 1 if args.command == "convert" and value.get("status") == "partial" else 0
 
 
 if __name__ == "__main__":

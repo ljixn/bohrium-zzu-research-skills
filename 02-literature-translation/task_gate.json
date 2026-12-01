@@ -1,0 +1,12 @@
+{
+  "required_artifacts": ["translation.md", "glossary.csv", "coverage.json", "translation_review.json"],
+  "primary_artifacts": ["translation.md"],
+  "json_rules": [
+    {
+      "path": "translation_review.json",
+      "case_id": true,
+      "status_in": ["mechanical_checks_complete"],
+      "required_nonempty": ["semantic_checks"]
+    }
+  ]
+}

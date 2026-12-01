@@ -19,15 +19,17 @@ python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /ap
 `/app/work/semantic_draft.json`。最后执行：
 
 ```bash
-python /skills/weekly-skill/scripts/translation_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --output /app/output --finalize
+python /skills/weekly-skill/scripts/translation_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --coverage-json /app/work/coverage.json --output /app/output --finalize
 ```
 
 `prepare` 不是“一键翻译”。中间必须由 Agent 做语义工作。最终得到
 `result.json`、`validation.json`、`run_log.txt`、完整双语 `translation.md` 和 `translation_review.json`。
 
-第三版审计会阻止漏段、重复段、空译文、源文不符、数字/公式/单位/URL/DOI 缺漏被当作完整翻译。正常引用本地化与“Figure→图”只是人工核对警告。术语表目标译名未覆盖所有实际出现位置时是阻断错误；如确需变体，必须在 `variant_blocks` 中逐个填写真实块 ID 和已复核的理由，不能用无来源的豁免绕过检查。若契约字段不叫 `segments`，通过 `--segments-json /app/work/segments.json` 提供同一对齐数组，不修改官方字段。缺漏时使用 `--allow-partial` 保存并标记部分完成，不能宣称成功。
+第三版审计会阻止漏段、重复段、空译文、源文不符、数字/公式/单位/URL/DOI 缺漏被当作完整翻译。本次覆盖 Unicode 负号、上下标、希腊/数学符号、定界及普通等式、°C/℃ 和常见 Unicode 单位，也会拒绝译文新增数字或数字上下标。正常引用本地化与“Figure→图”只是人工核对警告。术语表目标译名未覆盖所有实际出现位置时是阻断错误；如确需变体，必须在 `variant_blocks` 中逐个填写真实块 ID 和已复核的理由，不能用无来源的豁免绕过检查。`cat` 不会误匹配 `Catalyst`，中文术语仍按连续短语匹配。若契约字段不叫 `segments`，通过 `--segments-json /app/work/segments.json` 提供同一对齐数组，不修改官方字段。缺漏时使用 `--allow-partial` 保存并标记部分完成，不能宣称成功。
 
-若任务明确排除了参考文献或某些辅助字段，用 `/app/work/coverage.json` 对**所有**源块逐项登记 `translate` / `excluded` / `unresolved`；排除项必须写明 `reason` 和实际 `task_basis`，并在审计命令中增加 `--coverage-json /app/work/coverage.json`。不要删改原 manifest 或把术语表误当成正文漏译。
+审计直接读取契约声明的 `glossary` / `terminology` / `terminology_table` / `bilingual_terminology` / `term_mapping` 等术语字段，也支持等长的 `english_terms` + `chinese_terms` 或 `source_terms` + `target_terms`；条目中可使用 `english_term`、`source_term`、`chinese_term`、`target_term` 等别名。机械重写 `translation_review.json` 时会保留草稿或原 Agent 审核中的 `semantic_checks`。草稿、segments 或 coverage JSON 缺失/损坏会返回 2、写失败审核，并使旧的最终成功状态失效；不会 traceback 后保留假成功。
+
+若任务明确排除了参考文献或某些辅助字段，用 `/app/work/coverage.json` 对**所有**源块逐项登记 `translate` / `excluded` / `unresolved`；排除项必须写明 `reason` 和实际 `task_basis`，并在审计命令中增加 `--coverage-json /app/work/coverage.json`。工具会把同一清单保存为 `/app/output/coverage.json`，供最终门控和交付复核。不要删改原 manifest 或把术语表误当成正文漏译。完整草稿必须提供 Agent 实际填写的非空 `semantic_checks`，机械审计不会代做语义判断。
 
 ## 相比第一版的改动
 

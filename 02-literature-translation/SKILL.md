@@ -87,6 +87,10 @@ qualifiers, numbers, units, formulas, citations and glossary consistency. A
 prose assertion that content was reviewed is not a substitute for these checks;
 mark only checks actually performed as passed. Do not count draft-only
 `protected_content_check` text as machine verification of protected tokens.
+The mechanical audit preserves Unicode minus, super/subscripts, Greek and math
+symbols, delimited and plain equations, °C/℃ and common Unicode units. It also
+rejects target-added numbers and numeric super/subscripts. Preserve these tokens
+verbatim unless the actual task explicitly licenses a reviewed representation.
 
 ### 4. Write the semantic draft
 
@@ -99,6 +103,11 @@ Without a supplied output contract, use:
 {
   "case_id": "the exact input case_id, or null",
   "status": "success",
+  "semantic_checks": {
+    "coverage": "every prepared block reconciled with the actual coverage ledger",
+    "meaning": "Agent reviewed every translated segment against its source",
+    "protected_content": "Agent reviewed numbers, formulas, units, citations and identifiers"
+  },
   "result": {
     "source_language": "detected or supplied language",
     "target_language": "requested language",
@@ -137,7 +146,7 @@ in the review artifact.
 ### 5. Finalize and inspect
 
 ```bash
-python /skills/weekly-skill/scripts/translation_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --output /app/output --finalize
+python /skills/weekly-skill/scripts/translation_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --coverage-json /app/work/coverage.json --output /app/output --finalize
 ```
 
 The audit covers **every source block in the prepared scope**, not only paragraphs
@@ -148,14 +157,24 @@ segment. For a deliberate terminology variant, `variant_blocks` must name every
 actual affected source block and explain its reviewed exception. Unexplained
 glossary mismatches are blocking errors, not optional warnings. If a contract stores alignment in a different field, provide the same
 array through `--segments-json /app/work/segments.json`; do not change official
-result field names merely to use the fallback `segments` key. If intentional
-exclusions are part of task scope, remove them from the prepared scope and
-document the reason in `translation_review.json` before auditing. Supply the
+result field names merely to use the fallback `segments` key. Never remove
+intentional exclusions from the prepared source inventory. Supply the complete
 ledger above using `--coverage-json /app/work/coverage.json`; without it every
 prepared block is required. This lets a supplied glossary, existing reference
 translation or other auxiliary metadata remain traceable without being
 misreported as an omitted paragraph. Exclusion reasons still require Agent
 review; the script cannot decide task scope or scientific fidelity.
+
+Audit glossary data under the actual declared alias, including `glossary`,
+`terminology`, `terminology_table`, `bilingual_terminology`, `term_mapping`, and
+the other aliases accepted by the script. Parallel contract arrays
+`english_terms`/`chinese_terms` or `source_terms`/`target_terms` are aligned by
+index and must have equal lengths. Entry aliases include `english_term`,
+`source_term`, `chinese_term`, `target_term`, and `preferred_translation`.
+Matching is literal and case-insensitive with ASCII word edges, so glossary term
+`cat` does not match `Catalyst`; Chinese phrases remain matchable in continuous
+text. `translation_review.json` preserves Agent `semantic_checks` from the draft
+or a pre-existing Agent review while replacing only the mechanical audit.
 
 Read `result.json`, `validation.json`, and `run_log.txt`. The finalizer checks
 case identity, evidence anchors, normalized source quotes, and declared fields.
@@ -165,9 +184,13 @@ unreadable or unresolved. Never call a partial translation successful.
 
 When the audit reports omissions, fix them and rerun. Only use `--allow-partial`
 when saving genuinely incomplete work; it changes status to `partial` and adds
-each limitation. A nonzero audit status means the translation cannot be called
-complete. The saved `translation.md`, `glossary.csv`, and
-`translation_review.json` are actual output artifacts, not optional narrative.
+each limitation. Missing/malformed drafts, segment files or coverage ledgers
+return exit 2 and write a failed review; with `--finalize`, or when an older
+successful final result exists, they also invalidate that stale success. Other
+blocking errors return nonzero; `--allow-partial` can retain a final `partial`
+result but never turns it into success. The saved `translation.md`,
+`glossary.csv`, and `translation_review.json` are actual output artifacts, not
+optional narrative.
 Localized citation punctuation and translated labels such as `Figure` → `图`
 are warnings for Agent review rather than automatic failures; the Agent must
 confirm their numeric keys and referents. Numbers, formulas, units and coverage

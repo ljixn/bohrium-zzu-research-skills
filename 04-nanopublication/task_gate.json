@@ -1,0 +1,11 @@
+{
+  "required_artifacts": ["nanopublications.json", "assertion_review.json"],
+  "primary_artifacts": ["nanopublications.json"],
+  "json_rules": [
+    {
+      "path": "assertion_review.json",
+      "case_id": true,
+      "status_in": ["mechanical_checks_complete"]
+    }
+  ]
+}

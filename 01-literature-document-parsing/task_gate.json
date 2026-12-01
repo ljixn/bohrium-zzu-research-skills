@@ -1,0 +1,13 @@
+{
+  "required_artifacts": ["document.md", "parsing_review.json"],
+  "primary_artifacts": ["document.md"],
+  "success_artifacts": ["previews/"],
+  "json_rules": [
+    {
+      "path": "parsing_review.json",
+      "case_id": true,
+      "forbid_status": ["failed", "error"],
+      "required_true": ["visual_review.performed"]
+    }
+  ]
+}

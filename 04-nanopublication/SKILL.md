@@ -39,9 +39,13 @@ only a local pointer.
 ### 2. Establish provenance before making claims
 
 Record title, authors, venue, year, DOI or other identifiers, source version,
-material file and its SHA-256 when supplied. Missing metadata stays null/empty
-according to the real contract and is marked not reported. Do not fill it in
-from memory, an assumed topic, or a plausible citation format.
+material file and its SHA-256 when supplied. The audit requires explicit `title`,
+`authors`, `year`, `doi`, `version`, and `source_file` keys. Use null/not-reported
+only when the source genuinely does not supply the value. `source_file` must
+match each cited evidence document; available title/author metadata must agree
+with that document. For multiple cited documents, use
+`provenance.documents: [...]` with one complete record per `source_file`.
+Do not fill metadata from memory, an assumed topic, or a plausible citation format.
 
 ### 3. Decompose semantically, not mechanically
 
@@ -64,9 +68,12 @@ For each requested result:
 For every assertion, cite the smallest source excerpt(s) that support the whole
 claim, not merely one keyword. If multiple passages or a table plus text are
 needed, bind all of them and explain why. Record direct evidence separately from
-indirect inference or background. An inference must not be labelled a direct
-reported result. Unsupported candidates stay out of the accepted assertion set
-and appear in uncertainties/review notes.
+indirect inference or background. Background-only evidence is never direct
+support and prevents acceptance. An assertion with only indirect/inference
+evidence must explicitly set `support_type: "inference"` (or an equivalent
+inference marker); it must not be labelled a direct reported result. Unsupported
+candidates stay out of the accepted assertion set and appear in
+uncertainties/review notes.
 
 Check subject swapping, relation reversal, numerical mismatch, lost qualifiers,
 overly broad assertions, and evidence that actually contradicts the claim.
@@ -79,10 +86,11 @@ and namespaces, and report any unavailable identifier-minting or signing step.
 Write `/app/work/semantic_draft.json` with `case_id`, `status`, `result`,
 `evidence`, `uncertainties`, and `change_log`. Without a supplied contract,
 `result` may contain `assertions`, `evidence`, `provenance`, and `quality_check`.
-Each assertion should identify its subject/predicate/object or faithful natural
-language statement, type, evidence IDs, original source anchors, and review
-status. Include `confidence_rationale`, and explicit subject/predicate/object or
-a documented reason to use a faithful natural-language statement. Each
+Each assertion must include a faithful natural-language statement, non-empty
+`subject`, `predicate`, and `object`, an explicit `qualifiers`/`conditions`/`scope`
+field (empty only when no condition applies), type, evidence IDs, original source
+anchors, and review status. Include an explanatory `confidence_rationale`; a bare
+number or `high`/`low` rating is not a rationale. Each
 `evidence` item must have a real `block_id`, exact `quote`, and `supports`
 describing the assertion/evidence it supports. Prefer explicit `assertion_id`
 and `evidence_id` on each evidence record; one evidence ID cannot be silently
@@ -91,6 +99,8 @@ exact `quote`, not only an unlocated block ID. Record direct and inferred
 evidence separately. Record real conflicts in `quality_check.conflicts` with
 `assertion_ids`, relevant `evidence_ids`, and `description`; keep different
 samples, sources and conditions distinct rather than merging their results.
+Keep every rejected candidate with its original `statement` (or `candidate`) and
+an explicit `reason`; do not discard rejected work from partial exports.
 When both the draft envelope and `result.evidence` contain the same binding,
 their block, exact quote and relation must agree; they need not duplicate the
 record with different content. Evidence linked to an assertion through
@@ -126,9 +136,13 @@ than changing the official result schema. Likewise, use `--evidence-json`,
 `--provenance-json`, `--quality-json` and `--rejected-json` when the actual
 contract stores those records under different field names. These explicit
 files supplement validation only; the original result must still retain every
-contract-required field. Repair issues and rerun, or use
-`--allow-partial` to preserve a clearly labelled partial result. Never use a
-passing local audit as evidence of a validated RDF URI or Trusty signature.
+contract-required field. Repair issues and rerun, or use `--allow-partial` to
+preserve a clearly labelled partial result; errors still return nonzero and the
+accepted count cannot remain successful. Missing/malformed drafts or auxiliary
+audit JSON return exit 2, write failed `assertion_review.json` and
+`nanopublications.json`, and invalidate an older successful final result instead
+of tracing back or leaving stale success. Never use a passing local audit as
+evidence of a validated RDF URI or Trusty signature.
 
 ## Output review
 

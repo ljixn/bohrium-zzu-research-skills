@@ -1,0 +1,8 @@
+{
+  "required_artifacts": ["graph.json", "query_results.json", "graph_review.json"],
+  "primary_artifacts": ["graph.json"],
+  "json_rules": [
+    {"path": "graph_review.json", "case_id": true, "status_in": ["passed"]},
+    {"path": "query_results.json", "case_id": true, "status_in": ["passed"]}
+  ]
+}

@@ -20,15 +20,19 @@ python /skills/weekly-skill/scripts/experiment_audit.py validate --inventory /ap
 python /skills/weekly-skill/scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
 ```
 
-无官方 schema 时，`SKILL.md` 中提供候选草稿结构；它不是官方字段声明。`experiment_inventory.json` 保存 Agent 根据当前材料编写的完整稿件、嵌套参数路径、实验/模型/数据集/阶段作用域、逐范围硬件/软件/种子/重复次数、数值正文对齐及六要素覆盖。缺失信息必须转为具体追问。
+无官方 schema 时，`SKILL.md` 中提供候选草稿结构；它不是官方字段声明。`experiment_inventory.json` 保存 Agent 根据当前材料编写的完整稿件、转义嵌套参数路径、实验/模型/数据集/阶段作用域、逐项有来源的硬件/软件/种子/重复次数、数值正文对齐及六要素覆盖。缺失信息必须转为具体追问。
+
+`candidates` 的 `--input`、`--table` 均可重复；同一输出目录的多次运行会合并去重，保留旧值和不同真实文件路径。特殊 JSON 键采用 `["a.b"]` 形式，避免点号/斜杠/数字键歧义。导出正文中的每个数字必须落在带来源的声明引文中，或有 `manuscript_numeric_exclusions` 的明确人工审计排除。六要素只统计有来源的实质内容，裸 `status=covered` 不算覆盖。
 
 ## 输出与验证边界
 
 - 正式结果：`result.json`；本地检查：`validation.json`；过程记录：`run_log.txt`。
 - 始终另存完整可编辑 `methods.md`、`experiments.md`、`parameter_table.csv`（或指定格式）和 `reproducibility_audit.json` 到 `/app/output`。
-- 工具检查嵌套路径、CSV 表头/行/单元格定位、同名参数作用域、配置值、设置缺口、冲突、六要素和稿件数值对齐；Agent 负责语义、写作与可复现性审核。
+- 工具检查嵌套路径、CSV 表头/行/单元格定位、同名参数作用域、配置/表格实际值、设置来源与缺口、冲突、六要素和导出数值覆盖；Agent 负责语义、写作与可复现性审核。
+- `status=passed` 仅表示机械校验无错误；只有 `completion_status=complete` 且 `full_success=true` 才是完整成功。缺口/未决冲突为 `partial`（CLI 3），无效证据为 `failed`（CLI 2）。
 
 这些检查不等于重新跑过实验，也不证明官方隐藏案例通过。本版没有使用正式测试集或声称获得比赛分数。
+聚焦自测：`python -m unittest -v tests.test_experiment_audit tests.test_remaining_experiments`（临时虚构数据，覆盖合并历史、特殊键、来源缺失、表格值与导出数字审计）。
 
 ## 最小接口示意（虚构，非正式答案）
 

@@ -1,0 +1,11 @@
+{
+  "required_artifacts": ["manuscript.*", "citation_audit.json"],
+  "primary_artifacts": ["manuscript.*"],
+  "json_rules": [
+    {
+      "path": "citation_audit.json",
+      "case_id": true,
+      "status_in": ["structural_review_complete"]
+    }
+  ]
+}

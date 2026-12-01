@@ -24,7 +24,11 @@ python /skills/weekly-skill/scripts/nanopub_audit.py --manifest /app/work/materi
 
 第三版把断言 ID、证据 ID、原文短引、页/段/行定位、来源元数据、置信度理由和拒绝候选连接为可复用 JSON。审计实际写出 `assertion_review.json` 和 `nanopublications.json`；未知证据、伪造短引、空断言与缺失来源不会被静默接受。语义原子性和证据充分性仍由 Agent 复核，不伪造 RDF URI、签名或验证记录。契约采用其他字段时，用 `--assertions-json` 提供断言数组，并用 `--evidence-json`、`--provenance-json`、`--quality-json`、`--rejected-json` 提供其他需要审计的记录，保留官方字段名。
 
-证据项推荐显式给出 `assertion_id`、`evidence_id`、`block_id`、逐字 `quote`、`relation`（`direct` / `indirect` / `inference` / `background`）与绑定依据；这能阻止一个证据被无提示复用到另一主体。跨来源冲突写入 `quality_check.conflicts`，包含真实断言/证据 ID 和原因，不合并不同样本或条件。
+证据项推荐显式给出 `assertion_id`、`evidence_id`、`block_id`、逐字 `quote`、`relation`（`direct` / `indirect` / `inference` / `background`）与绑定依据。background-only 不能支撑已接受断言；只有间接/推论证据时必须标记 `support_type: "inference"` 或等价推论标记。断言需有完整 subject/predicate/object、显式 conditions/scope 和解释性 confidence rationale，裸分数或 high/low 不算理由。
+
+provenance 必须含 `title`、`authors`、`year`、`doi`、`version`、`source_file` 六键；真正未报告才可置空。来源文件须覆盖被引证据文档，已有标题/作者元数据必须一致。多文档使用 `provenance.documents`，每个文件一条完整记录。跨来源冲突写入 `quality_check.conflicts`，包含真实断言/证据 ID 和原因；拒绝候选保留 statement/candidate 与 reason，部分导出也不会丢弃它们。
+
+草稿或辅助审计 JSON 缺失/损坏时返回 2，写出失败的 review/export，并使旧的最终成功状态失效，而不是 traceback 后沿用成功。其他阻断错误即使使用 `--allow-partial` 也仍为非零退出，只能得到明确的 partial。
 
 ## 最小接口示意（虚构，非正式答案）
 

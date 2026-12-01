@@ -83,7 +83,11 @@ an `evidence` array. Each evidence object includes an existing prepared
 short verbatim `quote`. Edges have `source`, `target`, directed `type`, and
 their own evidence. Optional `alignments` record accepted merges or
 `kept_distinct`/`conflicting` decisions with rationale and evidence; same-name
-matches alone are rejected.
+matches alone are rejected. These evidence fields are mandatory even if
+`--manifest` is omitted (quote verification then remains explicitly unperformed).
+For every accepted merge, the alignment's own evidence must cover **each member**
+at that member's `source_id` + `paragraph_id` + `source_file`; two papers therefore
+require two-paper evidence, not a single-paper or lexical-only assertion.
 
 Write `/app/work/queries.json` with at least three case-relevant declarative
 queries, using supplied user queries where possible. Examples:
@@ -96,8 +100,9 @@ queries, using supplied user queries where possible. Examples:
 ]
 ```
 
-`filter` supports exact values, lists or `{"contains":"text"}`. Traversal/path
-follow directed edges unless `"follow":"undirected"` is explicitly justified.
+`filter` supports exact values, lists or `{"contains":"text"}`. A missing or null
+field never matches `contains` (and is never converted to the text `"None"`).
+Traversal/path follow directed edges unless `"follow":"undirected"` is explicitly justified.
 Run `python /skills/weekly-skill/scripts/graph_tools.py audit --graph /app/work/graph.json --queries /app/work/queries.json --manifest /app/work/material_manifest.json --output /app/output`.
 It writes `graph.json`, `query_results.json`, and `graph_review.json`. Fix any
 mechanical failures, inspect returned evidence, answer only from actual results,

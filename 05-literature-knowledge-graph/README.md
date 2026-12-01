@@ -16,8 +16,10 @@ Agent 读取 `/input/task.md`、清单和真实论文，确认实际 `output_con
 跨文献对齐、关系审查、真实查询和必要增量更新，写 `/app/work/semantic_draft.json`。
 然后将图和每项独立论文证据写入 `/app/work/graph.json`，至少三个声明式查询写入
 `/app/work/queries.json`，执行 `python /skills/weekly-skill/scripts/graph_tools.py audit --graph /app/work/graph.json --queries /app/work/queries.json --manifest /app/work/material_manifest.json --output /app/output`。
-支持 `filter`、`traverse`、`path`，真实结果保存到 `query_results.json`；工具检查唯一 ID、
-端点/方向、证据、跨篇合并及计数并生成 `graph_review.json`，但不证明语义正确。最后执行：
+支持 `filter`、`traverse`、`path`，真实结果保存到 `query_results.json`；缺失/null 字段不会匹配
+`contains`。工具检查唯一 ID、端点/方向、每项论文/段落/文件证据、跨篇合并及计数并生成
+`graph_review.json`。接受的合并必须在合并记录中逐成员覆盖其 `source_id + paragraph_id + source_file`，
+跨篇合并不接受单篇证据或“同名”理由；工具仍不证明语义正确。最后执行：
 
 ```bash
 python /skills/weekly-skill/scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
@@ -28,12 +30,12 @@ python /skills/weekly-skill/scripts/run.py finalize --work-dir /app/work --draft
 
 ## 自测范围
 
-`examples/` 是虚构 JATS 接口示例，不是比赛材料或预制答案。
-`tests/test_workflow.py` 验证 JATS 原段落 ID 保留、真实查询和增量材料不被替换、
-伪造来源被拒绝、多个 case 不会被静默丢弃。
+本地测试使用临时虚构 JATS 数据，不是比赛材料、正式结果或预制答案。
+`tests/test_workflow.py` 验证 JATS 原段落 ID 保留和共用流程；`tests/test_graph_tools.py` 与
+`tests/test_remaining_graph.py` 验证真实查询产物、方向、null contains、逐成员跨篇合并证据及负例。
 
 ```bash
-python tests/test_workflow.py
+python -m unittest -v tests.test_workflow tests.test_graph_tools tests.test_remaining_graph
 ```
 
 ## 依赖与验证边界

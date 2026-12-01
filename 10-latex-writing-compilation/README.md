@@ -1,25 +1,39 @@
 # 10 LaTeX 写作与编译（第三版）
 
-## 改进
+## 本版能力
 
-第三版保留整个工程，安全处理真实 `{path,content}` 内联文件，拒绝穿越、绝对/盘符路径、符号链接及超限文件。工具发现 `environment/resources.yaml` 和 `PATH` 中的编译/渲染程序，支持显式引擎、嵌套入口与 BibTeX/Biber 路径；每轮移除旧 PDF，记录源码和 PDF 哈希、全部返回码与根因分类，始终保留可编辑源码和复现说明。
+保留整个可编辑工程，安全处理真实 `{path,content}` 内联文件，拒绝穿越、绝对/盘符路径、符号链接及超限文件。工具发现 `environment/resources.yaml` 和 `PATH` 中的真实程序，支持显式引擎、嵌套入口、BibTeX/Biber、逐页 PNG、源码/PDF/PNG 哈希和完整返回码。
 
-依赖 Python 3.10+ 标准库，以及环境中声明的真实 TeX 引擎、参考文献工具和 PDF 渲染器；脚本不会安装或伪造编译器。主流程先运行 `python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work`，再调用下面的工程工具，修改后重新编译，最后用 `python /skills/weekly-skill/scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output`。
+从工程根目录执行 `pdflatex sections/main.tex` 时，真实 TeX 把 `main.pdf/main.aux/main.bcf/main.log` 写在根目录；工具据此定位产物并在根目录运行参考文献工具，不再误查 `sections/main.*`。直接引擎使用辅助状态与最终日志判断收敛，受 `--max-passes`（默认 6）限制；早期轮次诊断存于 `pass_diagnostics`，最终未解决问题存于 `errors`。非零 BibTeX/Biber 不会被已有 PDF 掩盖。
+
+自动引擎选择检查完整依赖图，即使使用 latexmk 也能从被包含的导言文件识别 XeLaTeX。latexmk 使用 `-norc` 且底层引擎显式 `-no-shell-escape`。biblatex 审计区分 biber/bibtex/bibtex8、现代引用命令和实际声明资源；越界依赖及 `\write18` 会在编译前拒绝。
 
 ## 使用
 
+Python 3.10+ 标准库；真实编译需要环境中已有的 TeX 引擎、参考文献工具和 `pdftoppm`，脚本不会安装或伪造它们。
+
 ```bash
+python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work
 python /skills/weekly-skill/scripts/latex_project.py --source <真实工程目录> --work-dir /app/work/latex --output /app/output --resources <实际resources.yaml> --entry <声明入口> --engine <指定引擎>
+# 修改后重复同一命令，最后：
+python /skills/weekly-skill/scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output
 ```
 
-`compilation_report.json` 记录实际编译器、版本、命令、源码/PDF SHA-256、渲染状态和成功状态。只有每条必要命令成功且确实在入口对应目录新产生非空 PDF，`compiled` 才是 `true`。没安装 TeX Live 时明确报告 `compiler_unavailable`。Agent 必须实际查看逐页 PNG 后才可填写 `visual_review` 和 `visual_inspection_performed`。
+内联文件使用 `--inline-files /app/work/project_files.json --stage-dir /app/work/staged` 替代 `--source`，每次只接受实际 `{path,content}` 对象。source/work/output 必须两两不重叠且不嵌套。
 
-完整答题仍需 Agent 按 `SKILL.md` 修改源码、阅读报错、检查 PDF，再经过共用 `prepare → semantic_draft → finalize` 流程。本机没有 TeX 引擎；控制流测试用明确标注的模拟编译器，只证明状态分支，不是实际 LaTeX 编译证据。
+## 清洁交付与复现
 
-## 安全
+- `source/` 仅含真实构建前的可编辑输入；保留原始 `.bbl` 和 PDF 图片，排除生成的 aux/BCF/log/入口 PDF。`reproduce.md` 的命令可从该目录的干净副本重新构建。
+- 每轮先移除旧 `paper.pdf`、PNG、日志和复现元数据；失败不会暴露旧成功产物。当前失败的报告/复现说明会如实标注失败。
+- `compiled=true` 要求全部必要命令为 0、收敛、最终错误为空且根部新 PDF 具有 `%PDF-` 头。CLI：0=编译并渲染成功，2=编译/校验失败，3=无编译器，4=PDF 成功但渲染不可用/失败。
+- `compilation_report.json` 记录实际版本、命令、哈希、当前 `.log`/`.blg` 和渲染状态。Agent 实际查看所有受影响页面后，才可另行记录视觉审查；工具始终保持 `visual_inspection_performed=false`。
 
-LaTeX 编译不是绝对安全的文本处理。不要启用 `--shell-escape`，先在沙箱检查不受信任工程的 `\write18`、外部路径与未知宏包。模拟编译器只用于本地分支测试，不能冒充 TeX Live 的真实编译证据。
+完整答题仍需 Agent 按 `SKILL.md` 修改源码、阅读错误、审查 PDF 并完成语义草稿。模拟编译器仅用于明确标注的本地控制流测试，不是 LaTeX 编译证据。
 
-## 最小接口示意（虚构，非正式答案）
+## 本地测试
 
-输入包含 `case.json`、任务和 `source/main.tex`（引用 `sections/method.tex` 与 `refs.bib`）。用 `--source <实际工程> --entry source/main.tex` 调用，保留多文件结构。示意结果为 `result.json`、`source/`、真实编译日志和 `compilation_report.json`；只有真实生成非空 PDF 才另附 PDF 和逐页 PNG。没有编译器时状态为 `compiler_unavailable`，不声称编译成功。
+```bash
+python -m unittest -v tests.test_latex_project tests.test_remaining_latex tests.test_latex_real_nested
+```
+
+前两项是静态/控制流测试；`test_latex_real_nested` 在工具存在时运行真实嵌套 BibTeX、清洁副本重建、Biber、latexmk/XeLaTeX、未解析引用和参考文献失败。当前开发环境已提供这些工具；缺少对应工具时真实测试明确跳过，不把跳过称为通过。

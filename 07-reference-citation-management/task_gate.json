@@ -1,0 +1,11 @@
+{
+  "required_artifacts": ["revised_manuscript.*", "revised_references.*", "citation_review.json"],
+  "primary_artifacts": ["revised_manuscript.*", "revised_references.*"],
+  "json_rules": [
+    {
+      "path": "citation_review.json",
+      "case_id": true,
+      "status_in": ["review_complete", "mechanical_checks_complete", "passed"]
+    }
+  ]
+}

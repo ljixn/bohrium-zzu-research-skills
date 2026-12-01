@@ -26,6 +26,26 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def genuine_preview(path):
+    """Only a real, non-symlink PNG with a PNG signature counts as a preview."""
+    try:
+        path = Path(path)
+        if not path.is_file() or path.is_symlink() or path.stat().st_size <= 8:
+            return False
+        with path.open("rb") as handle:
+            return handle.read(8) == b"\x89PNG\r\n\x1a\n"
+    except OSError:
+        return False
+
+
+def first_value(mapping, names):
+    for name in names:
+        value = mapping.get(name)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return None
+
+
 def bbox_union(boxes):
     return [min(box[0] for box in boxes), min(box[1] for box in boxes),
             max(box[2] for box in boxes), max(box[3] for box in boxes)]
@@ -124,6 +144,8 @@ def classify_lines(lines, width):
 
 
 def inspect(pdf_path: Path, output: Path, work: Path):
+    output.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
     try:
         import pymupdf as fitz
     except ImportError:
@@ -131,7 +153,6 @@ def inspect(pdf_path: Path, output: Path, work: Path):
             import fitz
         except ImportError:
             raise RuntimeError("PyMuPDF is required for coordinates. Use environment/resources.yaml to provision it; do not claim layout extraction.")
-    output.mkdir(parents=True, exist_ok=True)
     previews = output / "previews"
     previews.mkdir(exist_ok=True)
     document = fitz.open(pdf_path)
@@ -157,6 +178,7 @@ def inspect(pdf_path: Path, output: Path, work: Path):
                 block = {"block_id": f"page-{page['page']}:block-{len(blocks) + 1}",
                          "page": page["page"], "bbox": line["bbox"], "text": line["text"],
                          "kind": line["kind"], "layout_region": region["kind"],
+                         "cross_column_candidate": bool(line.get("cross_column_candidate", False)),
                          "repeated_edge_candidate": line["repeated_edge_candidate"],
                          "source": "PDF span coordinates", "reading_order_status": "unverified"}
                 blocks.append(block)
@@ -185,19 +207,24 @@ def inspect(pdf_path: Path, output: Path, work: Path):
             target.unlink()
         try:
             page_object.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False).save(target)
-            rendered = target.is_file() and target.stat().st_size > 0
-        except (RuntimeError, ValueError) as exc:
-            warnings.append(f"Page {page['page']}: PyMuPDF rendering failed: {type(exc).__name__}")
+            rendered = genuine_preview(target)
+        except (OSError, RuntimeError, ValueError) as exc:
+            warnings.append(f"Page {page['page']}: PyMuPDF rendering failed: {type(exc).__name__}: {exc}")
         if not rendered:
             renderer = shutil.which("pdftoppm")
             if renderer:
                 prefix = previews / f"page-{page['page']:03d}"
-                result = subprocess.run([renderer, "-png", "-r", "108", "-f", str(page["page"]),
-                                         "-l", str(page["page"]), "-singlefile", str(pdf_path), str(prefix)],
-                                        capture_output=True, timeout=60, check=False)
-                rendered = result.returncode == 0 and target.is_file() and target.stat().st_size > 0
-                if result.returncode != 0:
-                    warnings.append(f"Page {page['page']}: pdftoppm failed with exit code {result.returncode}")
+                try:
+                    result = subprocess.run([renderer, "-png", "-r", "108", "-f", str(page["page"]),
+                                             "-l", str(page["page"]), "-singlefile", str(pdf_path), str(prefix)],
+                                            capture_output=True, timeout=60, check=False)
+                    rendered = result.returncode == 0 and genuine_preview(target)
+                    if result.returncode != 0:
+                        warnings.append(f"Page {page['page']}: pdftoppm failed with exit code {result.returncode}")
+                except (OSError, subprocess.SubprocessError) as exc:
+                    warnings.append(f"Page {page['page']}: pdftoppm failed: {type(exc).__name__}: {exc}")
+            else:
+                warnings.append(f"Page {page['page']}: pdftoppm unavailable after PyMuPDF rendering failed")
         page["preview"] = str(target.relative_to(output)) if rendered else None
         if not rendered:
             warnings.append(f"Page {page['page']}: no real page preview produced")
@@ -211,10 +238,14 @@ def inspect(pdf_path: Path, output: Path, work: Path):
     return result
 
 
-def write_markdown(path, report):
+def write_markdown(path, report, failure=None):
     lines = ["# Candidate PDF reconstruction", "",
+             f"Status: `{failure or report.get('status', 'partial')}`; no OCR or visual review is claimed by this script.",
              "Reading order, headings, formulas and tables remain subject to visual review.", ""]
-    for page in report["pages"]:
+    if failure:
+        lines.extend([f"**Failure:** {failure}", "",
+                      "Text below is preserved candidate/source text, not a verified reconstruction.", ""])
+    for page in report.get("pages", []):
         lines.extend([f"## PDF page {page['page']}", "",
                       f"Layout: `{page['layout']}`; preview: `{page['preview']}`", ""])
         for block in page["blocks"]:
@@ -227,6 +258,41 @@ def write_markdown(path, report):
                 lines.append("| " + " | ".join(str(cell or "") for cell in row) + " |")
             lines.append("")
     Path(path).write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
+def write_failure_markdown(path, pdf_path, manifest_path, error):
+    """Keep any already extracted source text editable after a workflow failure."""
+    lines = ["# Partial PDF source text", "", f"Status: `failed`; error: {error}", "",
+             "No visual review, OCR, layout verification or complete reconstruction is claimed.", ""]
+    blocks = []
+    if manifest_path:
+        try:
+            manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8-sig"))
+            wanted = Path(pdf_path).resolve()
+            task_path = Path(manifest.get("task_path") or "")
+            base = task_path.parent if str(task_path) else Path(manifest_path).resolve().parent
+            if not base.is_absolute():
+                base = Path(manifest_path).resolve().parent / base
+            for material in manifest.get("materials", []):
+                if not isinstance(material, dict) or material.get("type") != "pdf":
+                    continue
+                if (base / material.get("path", "")).resolve() != wanted:
+                    continue
+                candidates = material.get("candidate_original_blocks") or material.get("blocks") or []
+                blocks.extend(item for item in candidates if isinstance(item, dict) and str(item.get("text", "")).strip())
+        except (OSError, UnicodeError, ValueError, TypeError):
+            # The original exception remains authoritative; no fallback text is invented.
+            pass
+    if blocks:
+        for block in blocks:
+            locator = f"page={block.get('page')} bbox={block.get('bbox')}"
+            lines.extend([f"<!-- preserved source block {block.get('block_id')} {locator} -->",
+                          str(block["text"]), ""])
+    else:
+        lines.extend(["No source text was available to preserve. Inspect the PDF with the declared tools;",
+                      "this file is an explicit partial artifact, not extracted content.", ""])
+    Path(path).write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    return bool(blocks)
 
 
 def enrich_manifest(manifest_path, report):
@@ -249,43 +315,92 @@ def enrich_manifest(manifest_path, report):
             matches.append(material)
     if len(matches) != 1:
         raise ValueError("PDF must match exactly one manifest material by resolved path; basename matching is unsafe")
-    for material in matches:
-        if material.get("type") == "pdf":
-            material["candidate_original_blocks"] = material.get("blocks", [])
-            material["blocks"] = [{"block_id": f"{material['path']}:{block['block_id']}",
-                                   "source_id": None, "paragraph_id": None,
-                                   "kind": block["kind"], "text": block["text"],
-                                   "page": block["page"], "bbox": block["bbox"],
-                                   "reading_order_status": "unverified"}
-                                  for page in report["pages"] for block in page["blocks"]]
-            material["layout_report"] = "pdf_layout.json"
+    material = matches[0]
+    actual_sha256 = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
+    report_sha256 = str(report.get("sha256") or "").lower()
+    expected_sha256 = str(material.get("sha256") or "").lower()
+    if report_sha256 != actual_sha256:
+        raise ValueError("PDF SHA-256 mismatch between the extraction report and the current file; rerun extraction on one immutable source")
+    if expected_sha256 and expected_sha256 != actual_sha256:
+        raise ValueError("PDF SHA-256 mismatch between the manifest material and the extraction source")
+    version_names = ("source_version", "document_version", "version", "pdf_version")
+    expected_version = first_value(material, version_names)
+    report_version = first_value(report, version_names)
+    if expected_version and report_version and expected_version != report_version:
+        raise ValueError(f"PDF source version mismatch: manifest={expected_version!r}, extraction={report_version!r}")
+    if expected_version and not report_version:
+        manifest.setdefault("warnings", []).append(
+            f"Source version {expected_version!r} is bound by SHA-256 but was not independently present in the extraction report")
+    material["candidate_original_blocks"] = material.get("blocks", [])
+    material["blocks"] = [{"block_id": f"{material['path']}:{block['block_id']}",
+                           "source_id": None, "paragraph_id": None,
+                           "kind": block["kind"], "text": block["text"],
+                           "page": block["page"], "bbox": block["bbox"],
+                           "cross_column_candidate": block.get("cross_column_candidate", False),
+                           "reading_order_status": "unverified"}
+                          for page in report["pages"] for block in page["blocks"]]
+    material["layout_report"] = "pdf_layout.json"
+    material["sha256_verified_against_extraction"] = True
+    material["source_version_check"] = ("matched" if expected_version and report_version else
+                                         "not_declared_in_extraction" if expected_version else
+                                         "not_declared_in_manifest")
     manifest.setdefault("warnings", []).extend(report.get("warnings", []))
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pdf", required=True)
     parser.add_argument("--output", default="/app/output")
     parser.add_argument("--work-dir", default="/app/work")
     parser.add_argument("--manifest", help="Prepared manifest to enrich with candidate blocks, preserving original candidates")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    output = Path(args.output)
+    work = Path(args.work_dir)
+    report = None
+    case_id = None
+    if args.manifest:
+        try:
+            manifest_value = json.loads(Path(args.manifest).read_text(encoding="utf-8-sig"))
+            case_id = manifest_value.get("case_id") if isinstance(manifest_value, dict) else None
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            case_id = None
     try:
-        report = inspect(Path(args.pdf), Path(args.output), Path(args.work_dir))
+        output.mkdir(parents=True, exist_ok=True)
+        work.mkdir(parents=True, exist_ok=True)
+        report = inspect(Path(args.pdf), output, work)
+        # Save editable candidate text before enrichment, so a hash/version error
+        # cannot discard text that was genuinely extracted.
+        write_markdown(output / "document.md", report)
         if args.manifest:
             enrich_manifest(Path(args.manifest), report)
-        write_markdown(Path(args.output) / "document.md", report)
         review = {key: report[key] for key in ("status", "pdf", "sha256", "page_count", "warnings", "ocr", "visual_review", "table_semantics", "formula_semantics")}
         review["pages"] = [{key: page[key] for key in ("page", "layout", "preview", "text_layer_characters")} |
                            {"block_count": len(page["blocks"]), "table_candidate_count": len(page["tables"]),
                             "formula_candidate_count": len(page["formula_candidates"])} for page in report["pages"]]
-        write_json(Path(args.output) / "parsing_review.json", review)
+        review["editable_document"] = "document.md"
+        review["case_id"] = case_id
+        write_json(output / "parsing_review.json", review)
         print(json.dumps({"status": report["status"], "pages": report["page_count"], "warnings": len(report["warnings"])}, ensure_ascii=False))
         return 0
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        failure = {"status": "failed", "error": f"{type(exc).__name__}: {exc}",
-                   "previews": [], "visual_review": "not performed"}
-        write_json(Path(args.output) / "parsing_review.json", failure)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        message = f"{type(exc).__name__}: {exc}"
+        try:
+            output.mkdir(parents=True, exist_ok=True)
+            if report is not None:
+                write_markdown(output / "document.md", report, failure=message)
+                preserved = any(block.get("text", "").strip() for page in report.get("pages", [])
+                                for block in page.get("blocks", []))
+            else:
+                preserved = write_failure_markdown(output / "document.md", Path(args.pdf), args.manifest, message)
+            failure = {"status": "failed", "case_id": case_id, "error": message,
+                       "editable_document": "document.md", "source_text_preserved": bool(preserved),
+                       "previews": [], "visual_review": {"performed": False},
+                       "ocr": {"performed": False, "success_claimed": False}}
+            write_json(output / "parsing_review.json", failure)
+        except OSError as write_error:
+            failure = {"status": "failed", "error": message,
+                       "artifact_error": f"{type(write_error).__name__}: {write_error}"}
         print(json.dumps(failure, ensure_ascii=False), file=sys.stderr)
         return 2
 

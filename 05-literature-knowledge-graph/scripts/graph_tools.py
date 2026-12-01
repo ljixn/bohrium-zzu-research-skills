@@ -47,7 +47,24 @@ def evidence_items(item):
     return value if isinstance(value, list) else []
 
 
-def validate_evidence(item, identifier, kind, mapping):
+def evidence_anchor(entry):
+    """Return the complete paper/paragraph/file anchor, never a name-only alias."""
+    if not isinstance(entry, dict):
+        return None
+    source = entry.get("source_id", entry.get("paper_id"))
+    paragraph = entry.get("paragraph_id")
+    source_file = entry.get("source_file", entry.get("file"))
+    if not all(isinstance(value, str) and value.strip() for value in (source, paragraph, source_file)):
+        return None
+    return source, paragraph, source_file
+
+
+def validate_evidence(item, identifier, kind, mapping=None):
+    """Check evidence structure even when no source manifest was supplied.
+
+    A missing manifest limits quote verification; it must not disable paper,
+    paragraph and source-file validation on graph items.
+    """
     errors = []
     evidence = evidence_items(item)
     if not evidence:
@@ -60,37 +77,45 @@ def validate_evidence(item, identifier, kind, mapping):
         paragraph = entry.get("paragraph_id")
         block_id = entry.get("block_id")
         quote = entry.get("quote", item.get("quote"))
-        if not source or not paragraph:
-            errors.append(f"{kind} {identifier}: each evidence item requires paper source_id and paragraph_id.")
-        if not quote:
+        source_file = entry.get("source_file", entry.get("file"))
+        if not isinstance(source, str) or not source.strip():
+            errors.append(f"{kind} {identifier}: each evidence item requires an independent paper source_id.")
+        if not isinstance(paragraph, str) or not paragraph.strip():
+            errors.append(f"{kind} {identifier}: each evidence item requires the original paragraph_id.")
+        if not isinstance(source_file, str) or not source_file.strip():
+            errors.append(f"{kind} {identifier}: each evidence item requires its actual source_file.")
+        if not isinstance(block_id, str) or not block_id.strip():
+            errors.append(f"{kind} {identifier}: each evidence item requires a prepared block_id.")
+        if not isinstance(quote, str) or not normalized(quote):
             errors.append(f"{kind} {identifier}: missing verbatim short quote.")
+        if entry.get("page") is not None or entry.get("pdf_page") is not None:
+            errors.append(f"{kind} {identifier}: this two-paper JATS input has no original PDF page positions.")
+        if mapping is None:
+            continue
         block = mapping.get(block_id)
         if block is None:
             errors.append(f"{kind} {identifier}: evidence block_id {block_id!r} is not in prepared sources.")
             continue
-        if normalized(quote) not in normalized(block.get("text", "")):
+        block_text = block.get("text")
+        if not isinstance(quote, str) or not isinstance(block_text, str) or normalized(quote) not in normalized(block_text):
             errors.append(f"{kind} {identifier}: quote is not in cited source block.")
         if block.get("paragraph_id") and paragraph != block.get("paragraph_id"):
             errors.append(f"{kind} {identifier}: paragraph_id does not match the cited original JATS block.")
         paper_id = block.get("paper_id", block.get("document_id"))
         if paper_id and source != paper_id:
             errors.append(f"{kind} {identifier}: paper source_id does not match the cited source block.")
-        source_file = entry.get("source_file", entry.get("file"))
-        if block.get("source_file") and source_file and source_file != block.get("source_file"):
+        if block.get("source_file") and source_file != block.get("source_file"):
             errors.append(f"{kind} {identifier}: source_file does not match the cited source block.")
-        if entry.get("page") is not None or entry.get("pdf_page") is not None:
-            errors.append(f"{kind} {identifier}: this two-paper JATS input has no original PDF page positions.")
     return errors
 
 
 def validate_graph(graph, manifest=None):
     errors, warnings = [], []
-    mapping = {}
+    mapping = None
     duplicate_blocks = set()
-    material_files = set()
-    if manifest:
+    if manifest is not None:
+        mapping = {}
         for material in manifest.get("materials", []):
-            material_files.add(material.get("path"))
             for block in material.get("blocks", []):
                 enriched = {**block, "source_file": material.get("path")}
                 if material.get("document_id"):
@@ -117,11 +142,7 @@ def validate_graph(graph, manifest=None):
         if identifier in ids:
             errors.append(f"duplicate node id: {identifier}")
         ids[identifier] = node
-        if mapping:
-            errors.extend(validate_evidence(node, identifier, "node", mapping))
-            for entry in evidence_items(node):
-                if isinstance(entry, dict) and not (entry.get("source_file") or entry.get("file")):
-                    errors.append(f"node {identifier}: evidence must retain its actual source_file.")
+        errors.extend(validate_evidence(node, identifier, "node", mapping))
     edge_ids, directed_pairs = set(), {}
     for index, edge in enumerate(edges):
         if not isinstance(edge, dict):
@@ -145,35 +166,42 @@ def validate_graph(graph, manifest=None):
         if pair in directed_pairs:
             errors.append(f"duplicate directed relation: {pair}")
         directed_pairs[pair] = identifier
-        if mapping:
-            errors.extend(validate_evidence(edge, identifier, "edge", mapping))
-            for entry in evidence_items(edge):
-                if isinstance(entry, dict) and not (entry.get("source_file") or entry.get("file")):
-                    errors.append(f"edge {identifier}: evidence must retain its actual source_file.")
-    for alignment in graph.get("alignments", graph.get("entity_alignment", [])):
+        errors.extend(validate_evidence(edge, identifier, "edge", mapping))
+    for alignment_index, alignment in enumerate(graph.get("alignments", graph.get("entity_alignment", []))):
         if not isinstance(alignment, dict):
             errors.append("alignment is not an object.")
             continue
+        alignment_id = alignment.get("id", f"alignment[{alignment_index}]")
         status = alignment.get("status", "accepted")
         rationale = normalized(alignment.get("rationale", alignment.get("reason", "")))
+        members = alignment.get("entity_ids", alignment.get("members", []))
+        if not isinstance(members, list):
+            errors.append(f"alignment {alignment_id}: entity_ids/members must be an array.")
+            members = []
+        if any(member not in ids for member in members):
+            errors.append(f"alignment {alignment_id}: references an unknown node ID.")
+        if len(set(members)) < 2:
+            errors.append(f"alignment {alignment_id}: at least two distinct existing nodes are required.")
         if status in {"accepted", "merged", "merge"}:
             if not rationale or not evidence_items(alignment):
-                errors.append("accepted alignment requires explicit rationale and independent source evidence.")
-            if rationale.casefold() in {"same name", "same label", "lexical match", "同名", "名称相同"}:
-                errors.append("accepted cross-paper alignment may not rely on same-name/lexical match alone.")
-            if mapping:
-                errors.extend(validate_evidence(alignment, alignment.get("id", "alignment"), "alignment", mapping))
-            members = alignment.get("entity_ids", alignment.get("members", []))
-            if isinstance(members, list):
-                if any(member not in ids for member in members):
-                    errors.append("accepted alignment references an unknown node ID.")
-                if len(set(members)) < 2:
-                    errors.append("accepted alignment must identify at least two distinct existing nodes.")
-            else:
-                errors.append("accepted alignment must provide entity_ids/members.")
+                errors.append(f"accepted alignment {alignment_id}: explicit rationale and independent source evidence are required.")
+            if re.fullmatch(r"(?:same[- ](?:name|label)|lexical(?:[- ]only|[- ]match)?|同名|名称相同)", rationale.casefold()):
+                errors.append(f"accepted alignment {alignment_id}: same-name/lexical match alone is not merge evidence.")
+            errors.extend(validate_evidence(alignment, alignment_id, "alignment", mapping))
+            alignment_anchors = {anchor for anchor in map(evidence_anchor, evidence_items(alignment)) if anchor}
+            for member in members:
+                if member not in ids:
+                    continue
+                member_anchors = {anchor for anchor in map(evidence_anchor, evidence_items(ids[member])) if anchor}
+                if not member_anchors or not member_anchors.intersection(alignment_anchors):
+                    errors.append(f"accepted alignment {alignment_id}: evidence must cover member {member!r} at its own source_id, paragraph_id and source_file.")
+            member_sources = {anchor[0] for member in members if member in ids
+                              for anchor in map(evidence_anchor, evidence_items(ids[member])) if anchor}
+            if len(member_sources) > 1 and len({anchor[0] for anchor in alignment_anchors}) < 2:
+                errors.append(f"accepted cross-paper alignment {alignment_id}: single-paper evidence cannot establish identity.")
         elif status in {"rejected", "kept_distinct", "distinct", "conflict", "conflicting"}:
             if not rationale:
-                errors.append("distinct/conflicting alignment decision requires a rationale.")
+                errors.append(f"alignment {alignment_id}: distinct/conflicting decision requires a rationale.")
         else:
             errors.append(f"unknown alignment status: {status}")
     summary = graph.get("graph_summary", {})
@@ -208,7 +236,16 @@ def query_filter(nodes, edges, spec):
             else:
                 actual = item.get(field)
             if isinstance(expected, dict) and "contains" in expected:
-                matched = matched and str(expected["contains"]).casefold() in str(actual).casefold()
+                needle = expected["contains"]
+                # Missing and explicit null are not the string "None" and can
+                # never satisfy a contains predicate.
+                if actual is None or needle is None:
+                    matched = False
+                elif isinstance(actual, (list, tuple, set)):
+                    matched = any(value is not None and str(needle).casefold() in str(value).casefold()
+                                  for value in actual)
+                else:
+                    matched = str(needle).casefold() in str(actual).casefold()
             elif isinstance(expected, list):
                 matched = matched and actual in expected
             else:
@@ -282,7 +319,8 @@ def result_evidence(result):
     walk(result)
     unique = {}
     for entry in found:
-        unique[(entry.get("block_id"), entry.get("source_id"), entry.get("paragraph_id"), entry.get("quote"))] = entry
+        unique[(entry.get("block_id"), entry.get("source_id"), entry.get("paragraph_id"),
+                entry.get("source_file", entry.get("file")), entry.get("quote"))] = entry
     return list(unique.values())
 
 
@@ -330,6 +368,8 @@ def main():
     graph = json.loads(Path(args.graph).read_text(encoding="utf-8-sig"))
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8-sig")) if args.manifest else None
     review = validate_graph(graph, manifest)
+    case_id = manifest.get("case_id") if isinstance(manifest, dict) else None
+    review["case_id"] = case_id
     output = Path(args.output)
     dump(output / "graph.json", graph)
     dump(output / "graph_review.json", review)
@@ -339,6 +379,7 @@ def main():
             raise ValueError("query/audit requires --queries with actual declarative queries.")
         queries = json.loads(Path(args.queries).read_text(encoding="utf-8-sig"))
         query_report = execute_queries(graph, queries, args.minimum_queries)
+        query_report["case_id"] = case_id
         dump(output / "query_results.json", query_report)
     print(json.dumps({"graph_status": review["status"], "query_status": query_report["status"] if query_report else "not_run"}, ensure_ascii=False))
     return 0 if review["status"] == "passed" and (query_report is None or query_report["status"] == "passed") else 2

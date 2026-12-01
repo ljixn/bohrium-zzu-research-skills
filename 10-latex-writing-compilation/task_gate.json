@@ -1,0 +1,15 @@
+{
+  "required_artifacts": ["source/", "compilation_report.json", "reproduce.md"],
+  "primary_artifacts": ["source/"],
+  "success_artifacts": ["paper.pdf", "previews/"],
+  "json_rules": [
+    {
+      "path": "compilation_report.json",
+      "case_id": true,
+      "status_in": ["compiled"],
+      "required_true": ["compiled", "visual_inspection_performed"],
+      "hash_targets": {"pdf_sha256": "paper.pdf"},
+      "hash_trees": [{"field": "delivered_source.sha256", "directory": "source"}]
+    }
+  ]
+}

@@ -8,12 +8,35 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-COMMON = ROOT / "common"
-if not COMMON.is_dir():
-    COMMON = ROOT.parent / "common"
-sys.path.insert(0, str(COMMON))
-from citations import find_citations
+SURNAME = r"[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]+"
+AUTHOR = SURNAME + r"(?:\s+et\s+al\.?|(?:\s+(?:and|&)\s+" + SURNAME + r"))?"
+YEAR = r"(?:19|20)\d{2}[a-z]?"
+NUMERIC_CITATION = re.compile(r"[\[［【]\d+(?:\s*[-–—,，]\s*\d+)*[\]］】]")
+NARRATIVE_AUTHOR_YEAR = re.compile(r"\b" + AUTHOR + r"\s*\(" + YEAR + r"\)")
+PARENTHETICAL = re.compile(r"[（(]([^()（）]{1,240})[）)]")
+PAREN_AUTHOR_YEAR = re.compile(r"\b" + AUTHOR + r"\s*,\s*" + YEAR)
+
+
+def citation_tokens(text):
+    """Extract explicit citation forms, not capitalized words near any year.
+
+    In particular, ``The 2024 dataset`` is not a narrative citation. Ambiguous
+    unparenthesized/no-comma forms remain for Agent review instead of becoming
+    protected-token false positives.
+    """
+    found = []
+    occupied = []
+    for match in NUMERIC_CITATION.finditer(text):
+        found.append(match.group(0))
+        occupied.append((match.start(), match.end()))
+    for match in PARENTHETICAL.finditer(text):
+        if PAREN_AUTHOR_YEAR.search(match.group(1)):
+            found.append(match.group(0))
+            occupied.append((match.start(), match.end()))
+    for match in NARRATIVE_AUTHOR_YEAR.finditer(text):
+        if not any(match.start() < end and match.end() > start for start, end in occupied):
+            found.append(match.group(0))
+    return found
 
 
 def paragraphs(text):
@@ -24,7 +47,7 @@ def protected(text):
     return {
         "numbers": re.findall(r"(?<![\w.])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?%?(?![\w.])", text),
         "numeric_units": re.findall(r"(?<![\w.])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?\s*(?:%|‰|°[CF]?|[A-Za-zµμΩ°][A-Za-z0-9µμΩ°/^·*−-]*)?", text),
-        "citations": [item["text"] for item in find_citations(text)],
+        "citations": citation_tokens(text),
         "math": re.findall(r"\$\$.*?\$\$|\$[^$\n]+\$|\\\(.*?\\\)|\\\[.*?\\\]|\\begin\{[^}]+\}.*?\\end\{[^}]+\}", text, re.DOTALL),
         "cross_references": re.findall(r"\b(?:Fig(?:ure)?s?|Tables?|Equations?|Sections?)\s*\.?\s*[A-Za-z]?\d+[A-Za-z]?\b", text, re.I),
         "latex_references": re.findall(r"\\(?:cite\w*|ref|eqref|autoref|cref|Cref|label)\s*(?:\[[^]]*\])?\s*\{[^}]*\}", text),

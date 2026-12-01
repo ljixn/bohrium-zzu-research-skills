@@ -17,19 +17,23 @@ import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_TEXT_CHARS = 1_500_000
-TEXT_SUFFIXES = {".txt", ".md", ".tex", ".bib", ".json", ".xml", ".csv", ".tsv",
-                 ".yaml", ".yml", ".toml", ".ini", ".cfg", ".log",
+TEXT_SUFFIXES = {".txt", ".md", ".tex", ".ltx", ".bib", ".ris", ".json", ".xml", ".csv", ".tsv",
+                 ".yaml", ".yml", ".toml", ".ini", ".cfg", ".log", ".rtf",
+                 ".cls", ".sty", ".bst", ".bbx", ".cbx", ".def", ".clo", ".fd",
+                 ".lua", ".ist", ".mst", ".bbl", ".dtx", ".ins",
                  ".py", ".r", ".jl", ".java", ".c", ".cc", ".cpp", ".h", ".hpp",
                  ".js", ".ts", ".sh", ".sql"}
+INVENTORY_ONLY_SUFFIXES = {".docx", ".pptx", ".xlsx", ".odt", ".ods", ".odp"}
 SKIP_NAMES = {"case.json", "task.md", "semantic_draft.json", "result.json",
               "validation.json", "run_log.txt", "material_manifest.json"}
-INLINE_CONTAINERS = {"materials", "files", "items", "documents", "papers",
-                     "references", "resources", "inputs", "attachments"}
-METADATA_FIELDS = ("title", "authors")
+INLINE_CONTAINERS = {"materials", "files", "items", "documents", "document", "papers", "paper",
+                     "references", "resources", "inputs", "attachments",
+                     "metadata", "frontmatter", "meta"}
+METADATA_FIELDS = ("title", "authors", "year")
 DOCUMENT_KEYS = ("document_id", "documentId", "paper_id", "paperId")
 
 
@@ -51,6 +55,8 @@ def load_json(path: Path):
 def text_value(value) -> str:
     if isinstance(value, str):
         return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
     if isinstance(value, list):
         return "\n\n".join(filter(None, (text_value(item) for item in value)))
     if isinstance(value, dict):
@@ -102,7 +108,12 @@ def case_layers(case):
             return
         layers.append((value, label))
         if isinstance(value, list):
-            visit(value[0], label + "[0]")
+            if len(value) == 1:
+                visit(value[0], label + "[0]")
+            elif len(value) > 1:
+                # A multi-case input needs an explicit per-case run. Never build
+                # a mixed manifest from only the first record.
+                return
         elif isinstance(value, dict) and isinstance(value.get("case"), (dict, list)):
             visit(value["case"], label + ".case")
 
@@ -143,25 +154,54 @@ def iter_references(value, prefix="case"):
             yield from iter_references(item, f"{prefix}[{index}]")
 
 
-def referenced_paths(case, input_dir: Path):
+def has_symlink_component(root: Path, path: Path):
+    """Reject both a symlinked file and symlinked intermediate directories."""
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def safe_reference(input_dir: Path, base: Path, candidate: Path, warnings=None):
+    if (candidate.is_absolute() or PureWindowsPath(str(candidate)).drive
+            or any(part in {"", ".", ".."} for part in candidate.parts)):
+        return None
+    path = base / candidate
+    if not path.is_file():
+        return None
+    try:
+        path.relative_to(input_dir)
+        path.resolve().relative_to(input_dir.resolve())
+    except (ValueError, OSError):
+        if warnings is not None:
+            warnings.append(f"Skipped material reference outside input directory: {candidate}")
+        return None
+    if has_symlink_component(input_dir, path):
+        if warnings is not None:
+            warnings.append(f"Skipped material reference with symlink component: {candidate}")
+        return None
+    return path
+
+
+def referenced_paths(case, input_dir: Path, warnings=None):
     paths = set()
     for _, value in iter_references(case):
         candidate = Path(value)
-        if candidate.is_absolute():
-            continue
-        if any(part in {"", ".", ".."} for part in candidate.parts):
-            continue
-        if candidate.suffix.lower() not in TEXT_SUFFIXES | {".pdf"}:
-            continue
         for root in (input_dir, input_dir / "materials", input_dir / "resources"):
-            resolved = root / candidate
-            if resolved.is_file():
+            resolved = safe_reference(input_dir, root, candidate, warnings)
+            if resolved is not None:
                 paths.add(resolved)
                 break
     return paths
 
 
-def expand_manifest_references(paths: set[Path]):
+def expand_manifest_references(paths: set[Path], input_dir: Path = None, warnings=None):
     """Recursively resolve local JSON manifests with a bounded visited set."""
     visited = set()
     while True:
@@ -172,9 +212,25 @@ def expand_manifest_references(paths: set[Path]):
         for path in pending:
             visited.add(path)
             try:
-                paths.update(referenced_paths(load_json(path), path.parent))
+                paths.update(referenced_paths(load_json(path), path.parent,
+                                              warnings if input_dir is None else None))
             except (OSError, UnicodeError, json.JSONDecodeError):
                 continue
+    if input_dir is not None:
+        safe = set()
+        for path in paths:
+            try:
+                relative = path.resolve().relative_to(input_dir.resolve())
+                candidate = input_dir / relative
+            except (ValueError, OSError):
+                if warnings is not None:
+                    warnings.append(f"Skipped manifest reference outside input directory: {path}")
+                continue
+            if not has_symlink_component(input_dir, candidate):
+                safe.add(candidate)
+            elif warnings is not None:
+                warnings.append(f"Skipped manifest reference with symlink component: {path}")
+        paths = safe
     return paths
 
 
@@ -187,8 +243,9 @@ def paragraph_id(element, fallback):
             or element.get("{http://www.w3.org/XML/1998/namespace}id") or fallback)
 
 
-def xml_blocks(path: Path):
+def xml_blocks(path: Path, label=None):
     root = ET.parse(path).getroot()
+    label = label or path.name
     blocks = []
     parents = {child: parent for parent in root.iter() for child in parent}
     for index, element in enumerate(root.iter(), 1):
@@ -208,7 +265,7 @@ def xml_blocks(path: Path):
         if not text:
             continue
         blocks.append({
-            "block_id": f"{path.name}#B{len(blocks) + 1}",
+            "block_id": f"{label}#B{len(blocks) + 1}",
             "source_id": paragraph_id(element, None),
             "paragraph_id": paragraph_id(element, None) if name == "p" else None,
             "kind": name,
@@ -235,7 +292,6 @@ def nested_blocks(value, label, inherited=None):
     if not isinstance(value, dict):
         return []
     own = dict(inherited)
-    own.pop("paragraph_id", None)
     for key, destination in (("paragraph_id", "paragraph_id"), ("source_id", "source_id"),
                              ("page_number", "page"), ("page", "page"), ("bbox", "bbox"),
                              ("section", "section"), ("chapter", "chapter"),
@@ -260,12 +316,15 @@ def nested_blocks(value, label, inherited=None):
     if "inline_file_label" in inherited and own.get("source_file") == label:
         own["source_file"] = inherited["inline_file_label"]
     result = []
-    for key in (*INLINE_CONTAINERS, "pages", "paragraphs", "paras", "segments", "chunks",
+    for key in (*sorted(INLINE_CONTAINERS), "pages", "paragraphs", "paras", "segments", "chunks",
                 "sections", "chapters", "children"):
         if key in value and isinstance(value[key], (list, dict)):
             children = value[key] if isinstance(value[key], list) else [value[key]]
+            child_origin = dict(own)
+            if key in {"pages", "paragraphs", "paras", "segments", "chunks"}:
+                child_origin.pop("paragraph_id", None)
             for index, item in enumerate(children, 1):
-                result.extend(nested_blocks(item, f"{label}.{key}.{index}", own))
+                result.extend(nested_blocks(item, f"{label}.{key}.{index}", child_origin))
     for key in ("text", "source_text", "body", "full_text", "document_text", "paper_text",
                 "content", "manuscript", "latex"):
         if isinstance(value.get(key), (str, list, dict)):
@@ -273,18 +332,20 @@ def nested_blocks(value, label, inherited=None):
                     field in value[key] for field in ("text", "content", "source_text", "body")):
                 continue
             result.extend(nested_blocks(value[key], f"{label}.{key}", own))
+    for key in METADATA_FIELDS:
+        if key in value:
+            text = text_value(value[key])
+            if text.strip() and not any(block.get("kind") == "metadata"
+                                        and block.get("text") == text
+                                        and block.get("source_file") == own.get("source_file")
+                                        for block in result):
+                result.append({"block_id": f"{label}.{key}", "text": text,
+                               "kind": "metadata", **own})
     if result:
         for block in result:
             if own.get("inline_file_label"):
                 block["source_file"] = own["inline_file_label"]
                 block.pop("inline_file_label", None)
-        return result
-    for key in METADATA_FIELDS:
-        if key in value:
-            text = text_value(value[key])
-            if text.strip():
-                result.append({"block_id": f"{label}.{key}", "text": text,
-                               "kind": "metadata", **own})
     return result
 
 
@@ -344,6 +405,10 @@ def pdf_blocks(path: Path, work_dir: Path, warnings: list[str]):
 def read_material(path: Path, root: Path, work_dir: Path, warnings):
     relative = path.relative_to(root).as_posix()
     suffix = path.suffix.lower()
+    if suffix in INVENTORY_ONLY_SUFFIXES or suffix not in TEXT_SUFFIXES | {".pdf"}:
+        warnings.append(f"Material inventoried but text extraction is unsupported: {relative}; use the declared document tool and retain a partial status if its content is required.")
+        return {"path": relative, "type": suffix.lstrip(".") or "unknown", "blocks": [],
+                "parse_status": "inventory_only_unsupported"}
     if suffix == ".pdf":
         pages = pdf_blocks(path, work_dir, warnings)
         blocks = []
@@ -362,7 +427,7 @@ def read_material(path: Path, root: Path, work_dir: Path, warnings):
             origin["document_id"] = document_id
         blocks = nested_blocks(data, relative, origin)
     elif suffix == ".xml":
-        blocks = xml_blocks(path)
+        blocks = xml_blocks(path, relative)
     elif suffix in {".csv", ".tsv"}:
         rows = list(csv.reader(raw.splitlines(), delimiter="\t" if suffix == ".tsv" else ","))
         blocks = [{"block_id": f"{relative}#R{index}", "kind": "table_row",
@@ -399,9 +464,9 @@ def prepare(input_dir: Path, work_dir: Path):
     files = set()
     for layer, _ in layers:
         if isinstance(layer, dict):
-            files.update(referenced_paths(layer, input_dir))
-    files = expand_manifest_references(files)
-    supported_suffixes = TEXT_SUFFIXES | {".pdf"}
+            files.update(referenced_paths(layer, input_dir, warnings))
+    files = expand_manifest_references(files, input_dir, warnings)
+    supported_suffixes = TEXT_SUFFIXES | INVENTORY_ONLY_SUFFIXES | {".pdf"}
     files.update(path for path in input_dir.rglob("*")
                  if path.is_file() and path.name not in SKIP_NAMES
                  and path.suffix.lower() in supported_suffixes)
@@ -411,7 +476,11 @@ def prepare(input_dir: Path, work_dir: Path):
                 files.update(path for path in directory.rglob("*")
                              if path.is_file() and path.suffix.lower() in supported_suffixes)
     for path in sorted(files):
-        if path.is_symlink() or not path.is_relative_to(input_dir):
+        try:
+            inside_input = path.is_relative_to(input_dir) and path.resolve().is_relative_to(input_dir.resolve())
+        except OSError:
+            inside_input = False
+        if not inside_input or has_symlink_component(input_dir, path):
             warnings.append(f"Skipped unsafe material path: {path}")
             continue
         if path.stat().st_size > MAX_FILE_BYTES:
@@ -443,20 +512,31 @@ def prepare(input_dir: Path, work_dir: Path):
         layer_document_id = document_id_of(layer)
         if layer_document_id:
             layer_origin["document_id"] = layer_document_id
-        for key in ("text", "full_text", "content", "document_text", "paper_text",
+        for key in ("text", "source_text", "body", "full_text", "content",
+                    "document_text", "paper_text", "manuscript", "latex",
                     "paragraphs", "pages", "segments", "chapters", "sections",
-                    *INLINE_CONTAINERS, *METADATA_FIELDS):
+                    *sorted(INLINE_CONTAINERS), *METADATA_FIELDS):
             if key in layer:
-                inline.extend(nested_blocks(layer[key], f"{layer_label}.{key}", layer_origin))
+                value = layer[key]
+                if key in INLINE_CONTAINERS and isinstance(value, str):
+                    candidate = Path(value)
+                    if any((base / candidate).is_file()
+                           for base in (input_dir, input_dir / "materials", input_dir / "resources")):
+                        continue  # The referenced file supplies content; its name is not a text block.
+                inline.extend(nested_blocks(value, f"{layer_label}.{key}", layer_origin))
     seen_blocks = {}
     for block in inline:
         block_id = block["block_id"]
         if block_id in seen_blocks:
             previous = seen_blocks[block_id]
-            if (previous.get("text"), previous.get("source_file")) != (block.get("text"), block.get("source_file")):
-                warnings.append(f"Duplicate inline block_id requires review: {block_id}")
-            continue
-        seen_blocks[block_id] = block
+            if (previous.get("text"), previous.get("source_file")) == (block.get("text"), block.get("source_file")):
+                continue
+            warnings.append(f"Duplicate inline block_id was disambiguated; review both sources: {block_id}")
+            suffix = 2
+            while f"{block_id}#D{suffix}" in seen_blocks:
+                suffix += 1
+            block = {**block, "block_id": f"{block_id}#D{suffix}"}
+        seen_blocks[block["block_id"]] = block
     inline = list(seen_blocks.values())
     contract = None
     for layer, _ in reversed(layers):
@@ -504,14 +584,23 @@ def flatten_text(manifest):
 
 def source_map(manifest):
     mapping = {}
+
+    def add(block, source):
+        block_id = block.get("block_id")
+        if not block_id:
+            raise ValueError("A source block is missing block_id.")
+        if block_id in mapping:
+            raise ValueError(f"Duplicate source block_id is ambiguous: {block_id}")
+        mapping[block_id] = source
+
     for block in manifest.get("inline_blocks", []):
-        mapping[block["block_id"]] = block
+        add(block, block)
     for material in manifest.get("materials", []):
         for block in material.get("blocks", []):
             source = {**block, "source_file": material["path"]}
             if material.get("document_id"):
                 source["document_id"] = material["document_id"]
-            mapping[block["block_id"]] = source
+            add(block, source)
     return mapping
 
 
