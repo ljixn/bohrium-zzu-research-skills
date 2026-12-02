@@ -212,8 +212,12 @@ def validate_parameters(parameters, candidates=None):
 
 def validate_setup(setup):
     errors, missing = [], []
-    if not isinstance(setup, list) or not setup:
-        return ["setup_inventory must be a non-empty array of scoped experiment inventories."], [{"field": "setup", "question": "What hardware, software, random seeds and repeat count were used?"}]
+    if not isinstance(setup, list):
+        return ["setup_inventory must be an array of scoped experiment inventories."], []
+    if not setup:
+        return [], [{"field": "setup", "scope": {},
+                     "question": "For each experiment/model/dataset/stage, which hardware, software versions, random seeds and repeat counts were used?",
+                     "reason": "No scoped setup inventory was supplied; these values must not be inferred or transferred from another scope."}]
     seen = set()
     for index, item in enumerate(setup):
         identifier = item.get("id", f"setup[{index}]")
@@ -268,6 +272,33 @@ def coverage_matrix(inventory):
                        "item_count": len(substantive),
                        "rule": "sourced normal parameter" if key == "parameters" else "sourced substantive content; status alone ignored"}
     return matrix
+
+
+def coverage_missing_information(matrix):
+    """Turn each absent six-element class into a concrete, scoped author request."""
+    questions = {
+        "steps": "What are the ordered input–operation–output steps, including decision conditions and the separation of training, validation and testing?",
+        "setup": "Which hardware, software versions, seeds and repeat counts apply to each experiment/model/dataset/stage scope?",
+        "parameters": "Which parameter names, exact values, units and experiment/model/dataset/stage scopes were actually used?",
+        "datasets": "Which dataset names, versions, preprocessing steps, split counts/proportions and subset purposes were used?",
+        "controls": "Which baseline/control and experimental groups were compared, under which shared conditions, changed factor, metrics and reported results?",
+        "reproducibility_limitations": "Which commands, code/data versions, access conditions, unresolved conflicts and concrete failure scenarios limit reproduction?",
+    }
+    return [{"field": key, "question": questions[key],
+             "reason": "This required element has no sourced substantive inventory item; leave it not reported rather than inventing content."}
+            for key in COVERAGE_KEYS if matrix.get(key, {}).get("status") != "covered"]
+
+
+def conflict_questions(conflicts):
+    output = []
+    for index, conflict in enumerate(conflicts):
+        if not isinstance(conflict, dict) or conflict.get("resolution") != "unresolved":
+            continue
+        field = conflict.get("field", conflict.get("name", f"conflict[{index}]"))
+        output.append({"field": field,
+                       "question": f"Which reported value or condition for {field!r} applies to each declared scope, and which source governs the current manuscript?",
+                       "reason": "Conflicting source records remain unresolved; do not silently choose, average or combine them."})
+    return output
 
 
 def validate_manuscript(inventory, candidates=None):
@@ -426,6 +457,9 @@ def exported_numeric_audit(inventory):
 
 def validate_inventory(inventory, candidates=None):
     errors, warnings = [], []
+    for field in ("methods_text", "experiments_text"):
+        if not isinstance(inventory.get(field), str) or not inventory[field].strip():
+            errors.append(f"{field} must contain editable prose; an explicit partial artifact will be preserved without claiming completion.")
     parameter_errors, parameter_warnings, conflicts = validate_parameters(inventory.get("parameters", []), candidates)
     setup_errors, missing = validate_setup(inventory.get("setup_inventory", []))
     claim_errors, claim_warnings = validate_manuscript(inventory, candidates)
@@ -447,12 +481,16 @@ def validate_inventory(inventory, candidates=None):
         warnings.append("One or more of the six required elements is missing/not reported; completion_status cannot be complete.")
     all_conflicts = conflicts + list(supplied_conflicts)
     unresolved = any(conflict.get("resolution") == "unresolved" for conflict in all_conflicts)
+    coverage_missing = coverage_missing_information(matrix)
+    conflict_missing = conflict_questions(all_conflicts)
     full_success = not errors and six_complete and not missing and not unresolved
     completion_status = "failed" if errors else ("complete" if full_success else "partial")
     return {"status": "passed" if not errors else "failed", "completion_status": completion_status,
             "case_id": inventory.get("case_id"),
             "full_success": full_success, "errors": errors, "warnings": warnings,
             "six_element_coverage": matrix, "setup_missing_information": missing,
+            "coverage_missing_information": coverage_missing,
+            "conflict_questions": conflict_missing,
             "detected_conflicts": all_conflicts, "exported_numeric_claims": numeric_audit,
             "checks": {"nested_key_paths_preserved": all("key_path" in source_pointer(item) or "cell" in source_pointer(item) or "block_id" in source_pointer(item) for item in inventory.get("parameters", [])),
                        "scope_keys_valid": not any("scope" in error for error in errors),
@@ -467,13 +505,22 @@ def validate_inventory(inventory, candidates=None):
 
 
 def export_artifacts(inventory, output, review):
-    """Write required editable artifacts from explicit content, never from fixed prose."""
-    for name in ("methods_text", "experiments_text"):
-        if not isinstance(inventory.get(name), str) or not inventory[name].strip():
-            raise ValueError(f"{name} must contain complete editable prose; audit cannot invent it.")
+    """Write editable artifacts and preserve explicit partial placeholders on failure.
+
+    Placeholder text declares the missing Agent-authored prose; it is never counted
+    as substantive coverage or successful chapter generation.
+    """
     output.mkdir(parents=True, exist_ok=True)
-    (output / "methods.md").write_text(inventory["methods_text"], encoding="utf-8")
-    (output / "experiments.md").write_text(inventory["experiments_text"], encoding="utf-8")
+    artifact_status = {}
+    for field, filename, title in (("methods_text", "methods.md", "Methods"),
+                                   ("experiments_text", "experiments.md", "Experiments")):
+        value = inventory.get(field)
+        complete = isinstance(value, str) and bool(value.strip())
+        text = value if complete else (
+            f"# {title}\n\nStatus: `failed`; the Agent did not supply editable {field}. "
+            "This placeholder preserves the artifact boundary and is not a completed chapter.\n")
+        (output / filename).write_text(text, encoding="utf-8")
+        artifact_status[filename] = "agent_authored" if complete else "explicit_placeholder_incomplete"
     fields = ["id", "name", "value", "unit", "experiment", "model", "dataset", "stage", "source_file", "source_key_path", "source_row", "source_column", "source_column_name", "source_block_id"]
     with (output / "parameter_table.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
@@ -486,8 +533,15 @@ def export_artifacts(inventory, output, review):
                         "source_row": pointer.get("row", ""), "source_column": pointer.get("column", ""),
                         "source_column_name": pointer.get("column_name", ""), "source_block_id": pointer.get("block_id", "")})
             writer.writerow(row)
+    missing_information = (review["setup_missing_information"] + review["coverage_missing_information"]
+                           + review["conflict_questions"] + list(inventory.get("missing_information", [])))
+    unique_missing = {}
+    for item in missing_information:
+        if isinstance(item, dict):
+            unique_missing[(item.get("field"), item.get("question"))] = item
+    review["editable_artifact_status"] = artifact_status
     dump(output / "reproducibility_audit.json", {**review, "conflicts": review["detected_conflicts"],
-             "missing_information": review["setup_missing_information"] + list(inventory.get("missing_information", [])),
+             "missing_information": list(unique_missing.values()),
              "setup_inventory": inventory.get("setup_inventory", []), "manuscript_claims": inventory.get("manuscript_claims", [])})
 
 
@@ -527,8 +581,8 @@ def main():
         inventory = load(args.inventory)
         candidates = load(args.candidates).get("candidates", []) if args.candidates else None
         review = validate_inventory(inventory, candidates)
-        dump(output / "experiment_validation.json", review)
         export_artifacts(inventory, output, review)
+        dump(output / "experiment_validation.json", review)
         result = review
     print(json.dumps({"status": result["status"], "completion_status": result.get("completion_status")}, ensure_ascii=False))
     if result["status"] == "failed":

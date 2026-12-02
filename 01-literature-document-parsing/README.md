@@ -10,6 +10,8 @@
 
 本次补强了来源一致性与失败保留：enrich 前同时核对当前 PDF、提取报告和 manifest 的 SHA-256，声明了来源版本时也拒绝不一致；不得手改哈希绕过。只有真实 PNG 才列入预览。依赖、渲染或 enrich 失败时，`parsing_review.json` 明确失败/限制，已有源文本仍保存在可编辑 `document.md`；没有文本时该文件明确标为部分产物，不伪造 OCR 或视觉核验。
 
+本轮新增可选 `--review`：页图检查后，Agent 用 `layout_review.json` 保存区块顺序、排除、字符修正及相邻跨页合并。工具核对 case、PDF SHA-256、真实页图和候选区块全覆盖，从同一复核结果生成正文与审查文件；原文、坐标和修正理由保留。跨页候选只提供连字符、句末符号等线索，不自动合并。
+
 ## 一次完整运行
 
 ```bash
@@ -33,4 +35,15 @@ python /skills/weekly-skill/scripts/run.py finalize --manifest /app/work/materia
 
 ## 最小接口示意（虚构，非正式答案）
 
-输入：`case.json` 含 `case_id` 和 `paper.pdf` 路径，`task.md` 指定需要解析的结构。调用上述 `prepare → pdf_workflow → Agent 逐页核验并写 semantic_draft.json → finalize`。示意结果包括 `result.json`（区块含真实页码和 bbox）、完整 `document.md`、`parsing_review.json` 及实际生成的页面 PNG。任何无法读取的页面必须标为 `partial` 并列出原因。
+输入：`case.json` 含 `case_id` 和 `paper.pdf` 路径，`task.md` 指定需要解析的结构。调用上述 `prepare → pdf_workflow → Agent 逐页核验并写 layout_review.json/semantic_draft.json → 带 --review 的 pdf_workflow → finalize`。示意结果包括 `result.json`（区块含真实页码和 bbox）、完整 `document.md`、`parsing_review.json` 及实际生成的页面 PNG。任何无法读取的页面必须标为 `partial` 并列出原因。
+
+复核文件的最小结构如下；ID、哈希和页码均须来自本次 `pdf_layout.json`，不能照抄示例：
+
+```json
+{"case_id":"current-case","source_sha256":"current-pdf-sha256",
+ "visual_review":{"performed":true,"pages":[1]},
+ "pages":[{"page":1,"exclude":[{"block_id":"page-1:block-8","reason":"confirmed repeated header"}]}],
+ "merge_blocks":[],"uncertainties":[]}
+```
+
+需要修正字符时，在对应页加入 `text_overrides:[{"block_id":"...","text":"...","reason":"..."}]`；需要合并时在 `merge_blocks` 给出相邻 `block_ids`、`separator` 和 `reason`。

@@ -19,7 +19,7 @@ Agent 读取 `/input/task.md`、清单和真实论文，确认实际 `output_con
 支持 `filter`、`traverse`、`path`，真实结果保存到 `query_results.json`；缺失/null 字段不会匹配
 `contains`。工具检查唯一 ID、端点/方向、每项论文/段落/文件证据、跨篇合并及计数并生成
 `graph_review.json`。接受的合并必须在合并记录中逐成员覆盖其 `source_id + paragraph_id + source_file`，
-跨篇合并不接受单篇证据或“同名”理由；工具仍不证明语义正确。最后执行：
+跨篇合并不接受单篇证据或“同名”理由；本轮要求接受合并具有稳定标识符、明确缩写、明确等价或上下文等价依据。审查还会列出两篇独立文档各自的接受项覆盖，缺一篇时只能保留 partial。查询可按 `evidence.source_id` 等锚点过滤，结果明确区分 answered、empty 和 no_path，并拒绝重复查询 ID；工具仍不证明语义正确。最后执行：
 
 ```bash
 python /skills/weekly-skill/scripts/run.py finalize --work-dir /app/work --draft /app/work/semantic_draft.json --output /app/output

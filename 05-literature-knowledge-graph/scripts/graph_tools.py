@@ -109,9 +109,121 @@ def validate_evidence(item, identifier, kind, mapping=None):
     return errors
 
 
+def manifest_document_registry(manifest):
+    """Resolve explicit paper IDs to real local content files, never by title similarity.
+
+    Corpus/material JSON may bind a paper ID to publisher XML through relative
+    references. Only explicit document/paper IDs are inherited at that same JSON
+    object; root primary-paper metadata is never copied to secondary references.
+    """
+    registry = {}
+    if not isinstance(manifest, dict):
+        return registry
+
+    def record(source, source_file, binding=False):
+        if not isinstance(source, str) or not source.strip():
+            return
+        source = source.strip()
+        item = registry.setdefault(source, {"source_id": source, "source_files": set(), "binding_files": set()})
+        if isinstance(source_file, str) and source_file.strip():
+            normalized_file = source_file.strip().replace("\\", "/").removeprefix("./")
+            item["source_files"].add(normalized_file)
+            if binding:
+                item["binding_files"].add(normalized_file)
+
+    materials = [material for material in manifest.get("materials", []) if isinstance(material, dict)]
+    for material in materials:
+        material_source = material.get("document_id", material.get("paper_id"))
+        for block in material.get("blocks", []):
+            if not isinstance(block, dict):
+                continue
+            source = block.get("paper_id", block.get("document_id", material_source))
+            record(source, material.get("path"), binding=True)
+    task_path = manifest.get("task_path")
+    if not isinstance(task_path, str) or not task_path.strip():
+        return registry
+    input_root = Path(task_path).resolve().parent
+    known_files = {}
+    for material in materials:
+        raw = material.get("path")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        candidate = (input_root / raw).resolve()
+        try:
+            candidate.relative_to(input_root)
+        except ValueError:
+            continue
+        known_files[candidate] = raw.replace("\\", "/").removeprefix("./")
+    reference_keys = {"path", "file", "filename", "file_path", "source_file", "material",
+                      "manifest", "xml", "pdf", "paper", "document", "primary_material",
+                      "secondary_material", "primary-material", "secondary-material"}
+
+    def visit(value, json_path, depth=0):
+        if depth > 20:
+            return
+        if isinstance(value, list):
+            for child in value:
+                visit(child, json_path, depth + 1)
+            return
+        if not isinstance(value, dict):
+            return
+        source = next((str(value[key]).strip() for key in ("document_id", "documentId", "paper_id", "paperId")
+                       if isinstance(value.get(key), (str, int)) and str(value[key]).strip()), None)
+        references = [(key, item) for key, item in value.items()
+                      if key in reference_keys and isinstance(item, str) and item.strip()]
+        if source is None and references and ("doi" in value or "title" in value):
+            candidate = value.get("source_id")
+            if isinstance(candidate, (str, int)) and str(candidate).strip():
+                source = str(candidate).strip()
+        if source:
+            for _, raw in references:
+                for base in (json_path.parent, input_root):
+                    resolved = (base / raw).resolve()
+                    if resolved in known_files:
+                        record(source, known_files[resolved], binding=True)
+                        break
+        for child in value.values():
+            visit(child, json_path, depth + 1)
+
+    for material in materials:
+        raw = material.get("path")
+        if not isinstance(raw, str) or not raw.lower().endswith(".json"):
+            continue
+        resolved = (input_root / raw).resolve()
+        if resolved not in known_files:
+            continue
+        try:
+            value = json.loads(resolved.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        visit(value, resolved)
+    return registry
+
+
+def alignment_basis(alignment, rationale):
+    """Require an explicit non-lexical basis for every accepted entity merge."""
+    explicit = normalized(alignment.get("basis", alignment.get("evidence_type", ""))).casefold()
+    lexical = {"same_name", "same-name", "same name", "same_label", "lexical", "lexical_only", "同名", "名称相同"}
+    if explicit in lexical:
+        return None
+    allowed = {"stable_identifier", "explicit_abbreviation", "explicit_equivalence", "contextual_equivalence"}
+    if explicit in allowed:
+        return explicit
+    if re.search(r"stable[ -]identifier|shared (?:stable )?identifier|相同(?:稳定)?标识符", rationale, re.I):
+        return "stable_identifier"
+    if re.search(r"abbreviation|full[ -]name|缩写|全称", rationale, re.I):
+        return "explicit_abbreviation"
+    if re.search(r"explicit(?:ly)? (?:states?|declares?|equivalent|equivalence)|明确(?:说明|声明|等同)", rationale, re.I):
+        return "explicit_equivalence"
+    if re.search(r"contextual equivalence|上下文等价", rationale, re.I):
+        return "contextual_equivalence"
+    return None
+
+
 def validate_graph(graph, manifest=None):
     errors, warnings = [], []
     mapping = None
+    registry = manifest_document_registry(manifest)
     duplicate_blocks = set()
     if manifest is not None:
         mapping = {}
@@ -120,6 +232,8 @@ def validate_graph(graph, manifest=None):
                 enriched = {**block, "source_file": material.get("path")}
                 if material.get("document_id"):
                     enriched["document_id"] = material["document_id"]
+                if material.get("paper_id"):
+                    enriched["paper_id"] = material["paper_id"]
                 if block.get("block_id") in mapping:
                     duplicate_blocks.add(block.get("block_id"))
                 mapping[block.get("block_id")] = enriched
@@ -167,6 +281,7 @@ def validate_graph(graph, manifest=None):
             errors.append(f"duplicate directed relation: {pair}")
         directed_pairs[pair] = identifier
         errors.extend(validate_evidence(edge, identifier, "edge", mapping))
+    alignment_reviews = []
     for alignment_index, alignment in enumerate(graph.get("alignments", graph.get("entity_alignment", []))):
         if not isinstance(alignment, dict):
             errors.append("alignment is not an object.")
@@ -185,8 +300,14 @@ def validate_graph(graph, manifest=None):
         if status in {"accepted", "merged", "merge"}:
             if not rationale or not evidence_items(alignment):
                 errors.append(f"accepted alignment {alignment_id}: explicit rationale and independent source evidence are required.")
-            if re.fullmatch(r"(?:same[- ](?:name|label)|lexical(?:[- ]only|[- ]match)?|同名|名称相同)", rationale.casefold()):
-                errors.append(f"accepted alignment {alignment_id}: same-name/lexical match alone is not merge evidence.")
+            basis = alignment_basis(alignment, rationale)
+            if not basis:
+                errors.append(f"accepted alignment {alignment_id}: same-name/lexical similarity is insufficient; declare stable_identifier, explicit_abbreviation, explicit_equivalence or contextual_equivalence with evidence.")
+            else:
+                alignment_reviews.append({"id": alignment_id, "status": status, "basis": basis,
+                                          "member_count": len(set(members))})
+                if basis == "contextual_equivalence":
+                    warnings.append(f"accepted alignment {alignment_id}: contextual equivalence requires explicit Agent semantic review.")
             errors.extend(validate_evidence(alignment, alignment_id, "alignment", mapping))
             alignment_anchors = {anchor for anchor in map(evidence_anchor, evidence_items(alignment)) if anchor}
             for member in members:
@@ -204,19 +325,79 @@ def validate_graph(graph, manifest=None):
                 errors.append(f"alignment {alignment_id}: distinct/conflicting decision requires a rationale.")
         else:
             errors.append(f"unknown alignment status: {status}")
+    used_sources = set()
+    for kind, items in (("node", nodes), ("edge", edges)):
+        for item_index, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            identifier = item_id(item, kind) or f"{kind}[{item_index}]"
+            for entry in evidence_items(item):
+                if not isinstance(entry, dict):
+                    continue
+                source = entry.get("source_id", entry.get("paper_id"))
+                if isinstance(source, str) and source.strip():
+                    used_sources.add(source)
+                    if registry and source not in registry:
+                        errors.append(f"{kind} {identifier}: evidence source_id {source!r} is absent from the prepared document registry.")
+                    elif source in registry and registry[source]["binding_files"]:
+                        source_file = entry.get("source_file", entry.get("file"))
+                        normalized_file = (source_file.strip().replace("\\", "/").removeprefix("./")
+                                           if isinstance(source_file, str) else "")
+                        if normalized_file not in registry[source]["binding_files"]:
+                            errors.append(f"{kind} {identifier}: source_file {source_file!r} is not bound to paper source_id {source!r} in the corpus/material metadata.")
+    expected_sources = set(registry)
+    missing_sources = sorted(expected_sources - used_sources)
+    if missing_sources:
+        warnings.append("No accepted node/edge evidence currently covers prepared papers: " + ", ".join(missing_sources))
+    if manifest is not None and len(expected_sources) < 2:
+        warnings.append("Fewer than two independent paper identities were resolved; different formats of one paper do not satisfy the two-paper task.")
+    coverage = []
+    for source in sorted(expected_sources):
+        coverage.append({"source_id": source,
+                         "source_files": sorted(registry[source]["source_files"]),
+                         "covered_by_accepted_items": source in used_sources})
+    coverage_complete = len(expected_sources) >= 2 and not missing_sources
     summary = graph.get("graph_summary", {})
     if isinstance(summary, dict):
         for field, actual in (("accepted_entity_count", len(nodes)), ("accepted_relation_count", len(edges))):
             if field in summary and summary[field] != actual:
                 errors.append(f"graph_summary.{field}={summary[field]} but actual count is {actual}.")
-    return {"status": "passed" if not errors else "failed", "errors": errors, "warnings": warnings,
+    return {"status": "passed" if not errors else "failed",
+            "completion_status": "failed" if errors else ("complete" if coverage_complete else "partial"),
+            "errors": errors, "warnings": warnings,
             "node_count": len(nodes), "edge_count": len(edges),
+            "independent_paper_count": len(expected_sources), "used_paper_count": len(used_sources & expected_sources),
+            "document_coverage": coverage, "alignment_reviews": alignment_reviews,
             "checks": {"unique_node_ids": not any("duplicate node" in error for error in errors),
                        "unique_edge_ids": not any("duplicate edge" in error for error in errors),
                        "directed_endpoints_exist": not any("endpoints" in error for error in errors),
                        "source_evidence_validated": bool(mapping) and not any("quote" in error or "evidence" in error or "paragraph_id" in error for error in errors),
+                       "two_independent_papers_covered": coverage_complete,
                        "count_consistency": not any("graph_summary" in error for error in errors),
                        "semantic_correctness_claimed": False}}
+
+
+def query_field(item, kind, field):
+    """Resolve ordinary fields and explicit evidence.* filters for paper-aware queries."""
+    if field == "id":
+        return item_id(item, "edge" if kind in {"edges", "relations"} else "node")
+    if field in {"source", "target"} and kind in {"edges", "relations"}:
+        return endpoints(item)[0 if field == "source" else 1]
+    if field.startswith("evidence."):
+        name = field.split(".", 1)[1]
+        values = []
+        for entry in evidence_items(item):
+            if not isinstance(entry, dict):
+                continue
+            value = entry.get(name)
+            if name == "source_id":
+                value = entry.get("source_id", entry.get("paper_id"))
+            elif name == "source_file":
+                value = entry.get("source_file", entry.get("file"))
+            if value is not None:
+                values.append(value)
+        return values
+    return item.get(field)
 
 
 def query_filter(nodes, edges, spec):
@@ -229,12 +410,8 @@ def query_filter(nodes, edges, spec):
     for item in items:
         matched = True
         for field, expected in fields.items():
-            if field == "id":
-                actual = item_id(item, "edge" if kind in {"edges", "relations"} else "node")
-            elif field in {"source", "target"} and item in edges:
-                actual = endpoints(item)[0 if field == "source" else 1]
-            else:
-                actual = item.get(field)
+            actual = query_field(item, kind, field)
+            multi_value = field.startswith("evidence.")
             if isinstance(expected, dict) and "contains" in expected:
                 needle = expected["contains"]
                 # Missing and explicit null are not the string "None" and can
@@ -247,9 +424,9 @@ def query_filter(nodes, edges, spec):
                 else:
                     matched = str(needle).casefold() in str(actual).casefold()
             elif isinstance(expected, list):
-                matched = matched and actual in expected
+                matched = matched and (any(value in expected for value in actual) if multi_value else actual in expected)
             else:
-                matched = matched and actual == expected
+                matched = matched and (expected in actual if multi_value else actual == expected)
         if matched:
             results.append(item)
     return results
@@ -324,6 +501,23 @@ def result_evidence(result):
     return list(unique.values())
 
 
+def query_result_summary(operation, result):
+    """Make empty, no-path and evidence-bearing results explicit and countable."""
+    if isinstance(result, list):
+        return {"item_count": len(result), "answer_status": "answered" if result else "empty"}
+    if not isinstance(result, dict):
+        return {"item_count": 0, "answer_status": "empty"}
+    nodes = result.get("nodes", [])
+    edges = result.get("edges", [])
+    node_ids = result.get("node_ids")
+    if operation == "path":
+        found = bool(node_ids)
+        return {"item_count": len(node_ids or []), "node_count": len(node_ids or []),
+                "edge_count": len(edges), "answer_status": "answered" if found else "no_path"}
+    return {"item_count": len(nodes) + len(edges), "node_count": len(nodes), "edge_count": len(edges),
+            "answer_status": "answered" if nodes or edges else "empty"}
+
+
 def execute_queries(graph, queries, minimum=3):
     if isinstance(queries, dict):
         queries = queries.get("queries", [])
@@ -331,12 +525,16 @@ def execute_queries(graph, queries, minimum=3):
         raise ValueError("queries.json must be a list or {queries: [...]} object.")
     nodes, edges = graph_parts(graph)
     output = []
+    seen_ids = set()
     for index, spec in enumerate(queries):
         if not isinstance(spec, dict):
             raise ValueError(f"query {index} is not a declarative object.")
         query_id = str(spec.get("id", f"q{index + 1}"))
         operation = spec.get("op", spec.get("operation", spec.get("type")))
         try:
+            if query_id in seen_ids:
+                raise ValueError(f"duplicate query id: {query_id}")
+            seen_ids.add(query_id)
             if operation == "filter":
                 result = query_filter(nodes, edges, spec)
             elif operation == "traverse":
@@ -345,15 +543,20 @@ def execute_queries(graph, queries, minimum=3):
                 result = query_path(nodes, edges, spec)
             else:
                 raise ValueError("op must be filter, traverse, or path.")
+            result_summary = query_result_summary(operation, result)
             output.append({"query_id": query_id, "description": spec.get("description"), "declaration": spec,
-                           "status": "executed", "result": result, "result_count": len(result) if isinstance(result, list) else None,
+                           "status": "executed", "result": result,
+                           "result_count": len(result) if isinstance(result, list) else None,
+                           "result_summary": result_summary,
+                           "answer_status": result_summary["answer_status"],
                            "evidence": result_evidence(result)})
         except (ValueError, TypeError) as exc:
             output.append({"query_id": query_id, "description": spec.get("description"), "declaration": spec,
                            "status": "failed", "result": None, "error": str(exc)})
     status = "passed" if len(output) >= minimum and all(item["status"] == "executed" for item in output) else "failed"
-    return {"status": status, "query_count": len(output), "minimum_required": minimum,
-            "queries": output, "note": "Executed against graph.json only; semantic extraction correctness still requires Agent review."}
+    return {"status": status, "query_count": len(output), "unique_query_id_count": len(seen_ids),
+            "minimum_required": minimum, "queries": output,
+            "note": "Executed against graph.json only; empty/no-path results are retained honestly and semantic extraction correctness still requires Agent review."}
 
 
 def main():
