@@ -1,0 +1,36 @@
+{
+  "required_artifacts": ["notes.md", "notes_index.json", "notes_review.json", "notes_gate.json"],
+  "primary_artifacts": ["notes.md"],
+  "json_rules": [
+    {
+      "path": "notes_review.json",
+      "case_id": true,
+      "status_in": ["review_complete"],
+      "required_true": [
+        "chapter_coverage.performed",
+        "chapter_coverage.source_order_checked",
+        "paper_card_fields.performed",
+        "anchor_review.performed",
+        "numeric_qualifier_review.performed",
+        "conflict_review.performed",
+        "reuse_review.performed",
+        "reuse_review.notes_md_reread",
+        "reuse_review.index_checked"
+      ],
+      "hash_targets": {
+        "notes_md_sha256": "notes.md",
+        "notes_index_sha256": "notes_index.json"
+      }
+    },
+    {
+      "path": "notes_index.json",
+      "case_id": true,
+      "required_nonempty": ["content_sha256", "source_blocks_sha256"]
+    },
+    {
+      "path": "notes_gate.json",
+      "case_id": true,
+      "status_in": ["passed"]
+    }
+  ]
+}
