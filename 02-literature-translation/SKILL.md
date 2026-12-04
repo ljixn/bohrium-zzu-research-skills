@@ -1,206 +1,262 @@
 ---
-name: literature-translation-coverage-workflow-v3
-description: Translate real scientific literature into source-aligned bilingual output with a maintained glossary, protected technical content, and explicit review of uncertainty. Use when an Agent receives case.json, task.md, and literature materials and must produce a complete, verifiable translation rather than a summary or a prewritten sample answer.
+name: literature-translation-resumable-alignment-v4
+description: Translate real scientific literature with resumable semantic-boundary batches, maintained terminology, paragraph/sentence-source alignment, protected-content audits, and explicit Agent review of meaning and uncertainty. Use when an Agent receives case.json, task.md, and scientific materials and must produce a complete, editable, verifiable translation rather than a summary or prepared answer.
 ---
 
-# Evidence-Aligned Scientific Translation
+# Resumable Evidence-Aligned Scientific Translation
 
 ## Scope
 
-Translate the requested document, preserving its argument, qualifiers, paragraph
-boundaries, terminology, formulas, numerical values, units, figure/table labels,
-and citation markers. The source material, not a domain label or memory, is the
-authority. Do not summarize, correct the science, or add explanatory claims.
-
-The current Agent performs the translation. The bundled Python tools only prepare
-source material and check the integration envelope; they do not translate text.
+Translate the scope in the actual `/input/task.md`. Preserve the argument,
+qualifiers, negation, conditions, comparisons, causal/concessive relations,
+terminology, formulas, numbers, units, citations, and figure/table labels. Do not
+summarize, correct the science, or add unsupported explanations. The current
+Agent performs all translation and semantic judgments; bundled scripts only
+prepare candidates, maintain checkpoints, reconcile coverage, and audit output.
 
 ## Required workflow
 
-### 1. Prepare the actual input
-
-From this skill directory, run:
+### 1. Prepare and inspect the real input
 
 ```bash
 python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work
 ```
 
-Read `/app/work/material_manifest.json`, `/app/work/source_blocks.json`, and the
-original `/input/task.md`. Inspect `environment/resources.yaml` for the supplied
-PDF, OCR, rendering, and scientific tools. Use those tools when the text layer
-is missing, garbled, or inconsistent with the page image.
+Read `/input/task.md`, `/app/work/material_manifest.json`, and
+`environment/resources.yaml`. Copy the actual `output_contract` into work notes.
+Do not replace it with fields from another case. Several independent cases must
+all follow their own task scope.
 
-Immediately copy the required `output_contract` from the actual case/task into
-your work notes. If it is absent, use the fallback envelope below and explicitly
-record that the exact official field names were not available. Never substitute
-the old challenge's field names for an unseen contract. If several independent
-cases are supplied, follow task.md for each; never silently discard all but one.
-Write an early partial draft and editable translation after the first verified
-segment batch, then update them incrementally so an incomplete run never loses
-all completed work.
+For a PDF, replace `/input/paper.pdf` below with the actual material path from
+the manifest and run:
 
-### 2. Establish coverage and terminology
+```bash
+python /skills/weekly-skill/scripts/pdf_layout.py --pdf /input/paper.pdf --manifest /app/work/material_manifest.json --work-dir /app/work --output /app/output
+```
 
-- Inventory every source block in scope, including titles, captions, table
-  headings, footnotes, formulas, and reference markers requested by task.md.
-- Build an explicit source-block to output-segment coverage ledger before
-  translating. After writing, re-read the output and reconcile every source
-  block as translated, intentionally excluded with a task-based reason, or
-  unresolved; count mismatches and unexplained omissions are failures.
-- For a scoped ledger, write `/app/work/coverage.json` as `{"blocks": [...]}`.
-  Include **every** manifest block, with `block_id` and `disposition`:
-  `translate`, `excluded`, or `unresolved`. Each exclusion needs `reason` and
-  `task_basis` quoting or precisely identifying the actual task.md scope. An
-  unresolved block needs its reason and makes the result partial. Never delete
-  a block from the manifest to hide it, and do not exclude bibliography,
-  captions, tables or other material merely for convenience.
-- Keep each supplied `block_id`, `source_id`, `paragraph_id`, `segment_id`, and
-  `page`. Generated `block_id` values are local pointers, not original IDs.
-- Compare page images with extraction before joining cross-page or multi-column
-  text. Keep a separate uncertainty for unreadable or disputed text.
-- Build a glossary from source occurrences and any supplied terminology table.
-  Record source term, preferred target term, context, first occurrence, and any
-  genuine ambiguity. Do not translate established names or citation identifiers
-  merely because they look translatable.
+Inspect every generated `/app/output/previews/page-*.png` relevant to disputed
+text. Copy `layout_review.template.json` to `layout_review.json`, reconcile every
+page and block ID, reorder blocks to match the actual page, and record any exact
+text correction with its visual basis. Set `status` to `reviewed` only after this
+inspection, then apply it before planning:
 
-### 3. Translate and review in bounded passes
+```bash
+python /skills/weekly-skill/scripts/pdf_layout.py --apply-review /app/work/layout_review.json --manifest /app/work/material_manifest.json --work-dir /app/work --output /app/output
+```
 
-Carry the glossary and necessary adjacent context through each batch. Translate
-every segment, including its negation, modality, conditions, comparisons, and
-limitations. Keep scientific symbols and formulas verbatim unless task.md
-explicitly asks for another representation. Preserve all numbers, signs,
-decimal precision, units, ranges, percentages, references, and table/figure
-numbers; then review them in both source and target.
+Required PDF blocks cannot finalize successfully while their reading order is
+`unverified`. If the page image reveals wrong order, do not translate the known
+wrong sequence and do not merely record that a preview was viewed. If reliable
+order cannot be established, retain the affected blocks as unresolved/partial.
 
-Reconcile the glossary across title, abstract, body, captions, and conclusions.
-Where task.md requires it, preserve the English terminology list and required
-bilingual terminology fields rather than substituting a source/target glossary.
-Do not blindly replace substrings inside formulas, URLs, author names, or
-identifiers. For mixed-language text, state what remains untranslated and why.
-Save an editable bilingual `/app/output/translation.md` with stable segment IDs
-and source/target alignment. Preserve the requested editable source format or
-paired editable output when specified; Markdown alone is not a replacement for
-a required Word/Office artifact. Office deliverables need genuine rendered
-PDF/PNG previews. In `/app/output/translation_review.json`, record
-the actual coverage reconciliation and per-segment checks of negation,
-qualifiers, numbers, units, formulas, citations and glossary consistency. A
-prose assertion that content was reviewed is not a substitute for these checks;
-mark only checks actually performed as passed. Do not count draft-only
-`protected_content_check` text as machine verification of protected tokens.
-The mechanical audit preserves Unicode minus, super/subscripts, Greek and math
-symbols, delimited and plain equations, °C/℃ and common Unicode units. It also
-rejects target-added numbers and numeric super/subscripts. Preserve these tokens
-verbatim unless the actual task explicitly licenses a reviewed representation.
+The layout tool uses real Poppler coordinates and PNGs, but reading order,
+cross-column spans, captions, formulas, and repeated headers remain candidates.
+It does not perform OCR or cross-page merging. If the text layer is sparse or
+inconsistent with the image, use an actually supplied OCR tool or mark the
+passage unresolved. If Poppler is unavailable, retain the original candidate
+extraction and record the limitation; never claim visual review.
 
-### 4. Write the semantic draft
+### 2. Build the resumable plan
 
-Write `/app/work/semantic_draft.json` as valid UTF-8 JSON. It is new semantic
-work, not an output copied from `examples/`.
+```bash
+python /skills/weekly-skill/scripts/translation_plan.py plan --manifest /app/work/material_manifest.json --work-dir /app/work
+```
 
-Without a supplied output contract, use:
+Read the compact `translation_plan.json`, then only the current file under
+`batches/`; reading both the full manifest and duplicate `source_blocks.json`
+is unnecessary. Defaults are 2,400 source characters per unit, 6,000 per batch,
+and 12 units per batch. Adjust the CLI limits before planning when the real
+response budget requires it. Once checkpoints exist, changing these parameters
+requires a new work directory or explicit `--force`; forced replanning makes old
+checkpoints stale through a separate `plan_fingerprint`.
+
+Every `unit_id` is a local pointer bound to an original `block_id`, exact source
+offsets, page/paragraph metadata, and candidate source sentence IDs. The plan
+preserves source text exactly. `context_before` and `context_after` are for
+understanding only and must not be translated again. A
+`continuation_candidate_with` field requires source/page-image review; it is
+not permission to merge or reorder text automatically.
+
+Reconcile `/app/work/coverage.json` with task.md before translating. Every
+source block must be `translate`, `excluded`, or `unresolved`. An exclusion
+needs a reason and explicit `task_basis`; do not exclude captions, tables,
+references, repeated-edge candidates, or other material merely for convenience.
+Do not delete manifest blocks to conceal omissions.
+
+### 3. Establish and maintain terminology
+
+Edit `/app/work/glossary.json` from actual source occurrences and any supplied
+terminology table:
 
 ```json
 {
-  "case_id": "the exact input case_id, or null",
-  "status": "success",
-  "semantic_checks": {
-    "coverage": "every prepared block reconciled with the actual coverage ledger",
-    "meaning": "Agent reviewed every translated segment against its source",
-    "protected_content": "Agent reviewed numbers, formulas, units, citations and identifiers"
-  },
-  "result": {
-    "source_language": "detected or supplied language",
-    "target_language": "requested language",
-    "segments": [{
-      "block_id": "an actual manifest block_id",
-      "source_id": "original ID or null",
-      "paragraph_id": "original paragraph ID or null",
-      "source_text": "verbatim source segment",
-      "translation": "the new complete translation",
-      "protected_content_check": "numbers, formulas, units and citations reviewed"
-    }],
-    "glossary": [{"term": "source term", "translation": "consistent target term",
-                  "basis": "source occurrence or supplied glossary",
-                  "variant_blocks": {"actual-source-block-id": "reason for a reviewed intentional exception, only if needed"}}],
-    "review": {"untranslated_or_uncertain_segments": [],
-               "coverage_review": "describe checked source coverage"}
-  },
-  "evidence": [{"block_id": "actual manifest block_id", "quote": "exact source excerpt",
-               "supports": "segment identity and translation basis"}],
-  "uncertainties": [],
-  "change_log": [{"action": "translated_and_reviewed", "basis": "actual input blocks"}]
+  "version": 1,
+  "entries": [{
+    "term_id": "T01",
+    "term": "source term",
+    "source_forms": ["reviewed plural or abbreviation"],
+    "translation": "chosen target term",
+    "basis": "source occurrence or supplied glossary",
+    "variant_units": {},
+    "variant_blocks": {}
+  }]
 }
 ```
 
-When an output contract exists, make `result` contain exactly its required
-content fields and set `contract_fields` to the declared field list. Put `case_id`
-first; the finalizer will preserve it. Put status, evidence, uncertainty and
-change records only in contract-designated result fields or separate supporting
-artifacts, as task.md requires. Do not invent extra contract keys.
-Do not assume that the draft envelope is automatically preserved in a
-contract-shaped result: explicitly map required status, sources, uncertainty
-and changes to contract-designated fields, or retain the transparent envelope
-and supporting artifacts when no exact mapping is given. Document this choice
-in the review artifact.
+The supplied glossary takes precedence. The Agent chooses new translations;
+scripts do not invent them. Lock the glossary version during initial batches.
+If a later passage requires a revision, save the previous file, increment
+`version`, revise the entry, and run:
 
-### 5. Finalize and inspect
+```bash
+python /skills/weekly-skill/scripts/translation_plan.py glossary-impact --work-dir /app/work --previous-glossary /app/work/glossary.previous.json
+```
+
+Inspect the candidate impact list, review affected translations globally, and
+update each batch's `glossary_version` only after reconciliation. A version
+change makes old checkpoints stale. Never blindly replace substrings in names,
+formulas, URLs, identifiers, or target prose. Every intentional variant needs a
+unit/block-specific reason.
+
+### 4. Translate one batch and checkpoint it
+
+Read the current `batches/batch_NNN.json`, carrying its adjacent context and the
+locked glossary. Write `translations/batch_NNN.json` in this form:
+
+```json
+{
+  "case_id": "exact input case_id",
+  "input_fingerprint": "value from the batch",
+  "plan_fingerprint": "value from the batch",
+  "batch_id": "batch_001",
+  "glossary_version": 1,
+  "status": "success",
+  "units": [{
+    "unit_id": "actual planned unit_id",
+    "translation": "new complete Agent translation",
+    "glossary_refs": ["T01"],
+    "semantic_checks": {
+      "meaning": {"status": "pass"},
+      "negation": {"status": "pass"},
+      "qualifiers": {"status": "pass"},
+      "coreference": {"status": "pass"},
+      "logical_relations": {"status": "pass"}
+    },
+    "translation_basis": "only needed for a nonliteral, ambiguous or disputed choice",
+    "review_resolutions": []
+  }]
+}
+```
+
+Translate every required unit, including titles, captions, table headings,
+footnotes, formulas, and references requested by task.md. Preserve technical
+notation verbatim unless the task explicitly permits conversion. Use
+`not_applicable` only after inspecting the source. `issue` or `uncertain` makes
+the result incomplete until resolved or disclosed. The audit validates review
+records; it cannot establish semantic correctness.
+
+After the first verified batch, save partial work:
+
+```bash
+python /skills/weekly-skill/scripts/translation_plan.py merge --manifest /app/work/material_manifest.json --work-dir /app/work --source-language English --target-language Chinese
+```
+
+Use the actual languages. Merge returns 1 while required batches are missing,
+stale, or incomplete. Then run:
+
+```bash
+python /skills/weekly-skill/scripts/translation_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --coverage-json /app/work/coverage.json --output /app/output --allow-partial --finalize
+```
+
+This preserves editable partial output and returns nonzero. Continue with the
+next planned batch; do not treat a partial checkpoint as a completed answer.
+
+### 5. Reconcile, audit, and finalize
+
+After all required batches, reread the **complete output in its actual array
+order**, reconstructing cross-unit sentences and comparing source order,
+continuity, and terminology with the original. Write
+`/app/work/global_review.json`:
+
+```json
+{
+  "case_id": "exact input case_id",
+  "input_fingerprint": "value from translation_plan.input_fingerprint",
+  "status": "reviewed",
+  "checks": {
+    "whole_document_reread": {"status": "pass"},
+    "source_order": {"status": "pass"},
+    "cross_unit_continuity": {"status": "pass"},
+    "terminology_reconciled": {"status": "pass"}
+  },
+  "notes": "specific reviewed joins, corrections, or residual uncertainty"
+}
+```
+
+For multi-unit output, merge and audit require these checks. A `pass` is an Agent
+judgment, not machine proof; known order or continuity defects must be fixed or
+marked unresolved. Then rerun `merge`, followed by:
 
 ```bash
 python /skills/weekly-skill/scripts/translation_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --coverage-json /app/work/coverage.json --output /app/output --finalize
 ```
 
-The audit covers **every source block in the prepared scope**, not only paragraphs
-convenient for translation. It checks real block IDs, optional `source_text`
-fidelity, duplicate/missing/empty translations, numbers, math, citations,
-cross-references, units, URLs/DOIs, plus the glossary chosen form in each affected
-segment. For a deliberate terminology variant, `variant_blocks` must name every
-actual affected source block and explain its reviewed exception. Unexplained
-glossary mismatches are blocking errors, not optional warnings. If a contract stores alignment in a different field, provide the same
-array through `--segments-json /app/work/segments.json`; do not change official
-result field names merely to use the fallback `segments` key. Never remove
-intentional exclusions from the prepared source inventory. Supply the complete
-ledger above using `--coverage-json /app/work/coverage.json`; without it every
-prepared block is required. This lets a supplied glossary, existing reference
-translation or other auxiliary metadata remain traceable without being
-misreported as an omitted paragraph. Exclusion reasons still require Agent
-review; the script cannot decide task scope or scientific fidelity.
+If the contract uses an unsupported alignment field, map the actual field in
+the draft and provide the same array with `--segments-json
+/app/work/segments.json`; never rename official keys merely to use the fallback.
+Unmapped required contract fields make the merged draft partial. `case_id` and
+official required fields are enforced by the finalizer.
 
-Audit glossary data under the actual declared alias, including `glossary`,
-`terminology`, `terminology_table`, `bilingual_terminology`, `term_mapping`, and
-the other aliases accepted by the script. Parallel contract arrays
-`english_terms`/`chinese_terms` or `source_terms`/`target_terms` are aligned by
-index and must have equal lengths. Entry aliases include `english_term`,
-`source_term`, `chinese_term`, `target_term`, and `preferred_translation`.
-Matching is literal and case-insensitive with ASCII word edges, so glossary term
-`cat` does not match `Catalyst`; Chinese phrases remain matchable in continuous
-text. `translation_review.json` preserves Agent `semantic_checks` from the draft
-or a pre-existing Agent review while replacing only the mechanical audit.
+The audit checks exact source slices, ordered non-overlapping block coverage,
+missing/duplicate/empty units, glossary references and occurrence-level target
+forms, numbers, Unicode signs and scripts, math, units, identifiers, citations,
+and cross-references. It also checks that planned units carry complete Agent
+semantic review. Localized citations and labels require review but need not
+retain English punctuation. Retaining an entire English `Figure`/`Table`/`section`
+label requires a token-specific reviewed reason; otherwise translate the label
+and preserve its key. The audit equates `% point` with `个百分点` for numeric
+review, but rejects compounds such as `7.7% 个百分点`.
 
-Read `result.json`, `validation.json`, and `run_log.txt`. The finalizer checks
-case identity, evidence anchors, normalized source quotes, and declared fields.
-It cannot judge translation fidelity: the Agent must reread every segment.
-Use `partial` with actionable uncertainties if any requested passage remains
-unreadable or unresolved. Never call a partial translation successful.
+Omitted protected source tokens are blocking. A target-added number or numeric
+script requires either correction or a token-specific resolution:
 
-When the audit reports omissions, fix them and rerun. Only use `--allow-partial`
-when saving genuinely incomplete work; it changes status to `partial` and adds
-each limitation. Missing/malformed drafts, segment files or coverage ledgers
-return exit 2 and write a failed review; with `--finalize`, or when an older
-successful final result exists, they also invalidate that stale success. Other
-blocking errors return nonzero; `--allow-partial` can retain a final `partial`
-result but never turns it into success. The saved `translation.md`,
-`glossary.csv`, and `translation_review.json` are actual output artifacts, not
-optional narrative.
-Localized citation punctuation and translated labels such as `Figure` → `图`
-are warnings for Agent review rather than automatic failures; the Agent must
-confirm their numeric keys and referents. Numbers, formulas, units and coverage
-omissions remain blocking mechanical errors.
+```json
+{"code": "target_added_numbers", "tokens": ["2"],
+ "reason": "The source spells out the quantity in words.",
+ "source_quote": "two samples"}
+```
 
-## Validation checklist
+A resolution cannot hide other added tokens. Review-required or unresolved
+items cannot be called complete. Use `--allow-partial` only for genuinely
+incomplete work and provide actionable uncertainties. Malformed inputs return
+2; stale successful final results are invalidated rather than retained.
 
-- Source and translation segment counts and identities cover the requested scope.
-- No existing translation from an input example is passed off as new work.
-- Technical content is checked token by token; omissions are listed, not hidden.
-- Terminology is consistent, with intentional variants explained.
-- Quotes used as evidence are exact substrings of the identified source blocks.
-- Only real output artifacts and review records are claimed in `change_log`.
+Inspect `result.json`, `validation.json`, `translation.md`, `glossary.csv`,
+`coverage.json`, `translation_review.json`, and `run_log.txt`. The editable
+Markdown retains block/unit/paragraph/page/sentence locators, source and target
+text, glossary references, and any supplied translation basis. Office output
+and genuine rendered previews are additionally required only when the actual
+task contract requests them.
+
+## Reuse and comparison
+
+`translation_review.json` contains measured source coverage and glossary
+consistency. For two actual runs of the same case, compare them with:
+
+```bash
+python /skills/weekly-skill/scripts/translation_compare.py --baseline /path/baseline/translation_review.json --candidate /path/candidate/translation_review.json --output /app/work/translation_ab.json
+```
+
+Optional `--baseline-stats` and `--candidate-stats` may contain measured
+`wall_seconds`, `model_requests`, token counts, manual corrections, or documented
+human accuracy values. Missing values stay missing. Mechanical agreement is not
+proof of meaning, and this comparison is not an official score.
+
+## Final checklist
+
+- The actual task scope and every official output field are satisfied.
+- Required source blocks are covered without substantive gaps, overlap, or duplication.
+- Titles, body, captions, tables, conclusions, formulas, and citations are handled as requested.
+- Terminology changes have been reconciled globally; variants have explicit reasons.
+- Every planned unit has Agent source-target semantic review; uncertainties remain visible.
+- Partial work is labeled partial, and no mechanical check is described as semantic proof.

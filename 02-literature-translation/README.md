@@ -1,50 +1,105 @@
-# 02 文献翻译：第三版
+# 02 文献翻译：可续译长文与段—句对齐版
 
-## 这版做什么
+## 目标与边界
 
-让当前 Agent 真正阅读原文并完成翻译，而不是只使用 `case.json` 里已有的译文。
-脚本负责两件事：整理真实材料、检查 Agent 草稿的来源与输出格式；脚本本身不会翻译，
-也不会联网调用模型。没有完成语义草稿时会如实输出失败状态，而不是返回示例答案。
+本 Skill 由当前 Agent 阅读真实材料并完成翻译，脚本不调用外部翻译模型，也不生成预制答案。
+优化主线是**长文分段与断点续译**，辅以全篇术语版本管理、段—句级原文定位和双通道核验。
+它适用于科研正文、标题、摘要、图注、表头、公式及任务明确要求翻译的其他内容。
 
-## 在官方 Agent 中怎样运行
+## 一次完整调用
 
-在此 Skill 目录执行：
+所有官方运行命令均以安装目录 `/skills/weekly-skill` 为准，可从任意当前目录执行。
+
+1. 准备真实输入：
+
+   ```bash
+   python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work
+   ```
+
+2. PDF 需要栏序候选和页面预览时，将路径替换为 manifest 中的实际 PDF：
+
+   ```bash
+   python /skills/weekly-skill/scripts/pdf_layout.py --pdf /input/paper.pdf --manifest /app/work/material_manifest.json --work-dir /app/work --output /app/output
+   ```
+
+   Agent 必须查看真实页面预览，在 `layout_review.json` 中逐页登记完整块序及必要的原文校正，然后应用复核：
+
+   ```bash
+   python /skills/weekly-skill/scripts/pdf_layout.py --apply-review /app/work/layout_review.json --manifest /app/work/material_manifest.json --work-dir /app/work --output /app/output
+   ```
+
+   必需 PDF 块若仍未完成该复核，审计不会允许成功定稿。
+
+3. 建立确定性分段计划：
+
+   ```bash
+   python /skills/weekly-skill/scripts/translation_plan.py plan --manifest /app/work/material_manifest.json --work-dir /app/work
+   ```
+
+4. Agent 按 `translation_plan.json` 逐批读取 `batches/batch_NNN.json`，维护
+   `coverage.json` 和 `glossary.json`，把实际译文及逐段语义复核写入
+   `translations/batch_NNN.json`。前后上下文只用于理解，不重复翻译。
+
+5. 每批后可合并 checkpoint；缺少批次时返回 1 并保存 `partial` 草稿：
+
+   ```bash
+   python /skills/weekly-skill/scripts/translation_plan.py merge --manifest /app/work/material_manifest.json --work-dir /app/work --source-language English --target-language Chinese
+   ```
+
+6. 多单元结果还需完成全文顺序与跨段连贯性回读，并按 `SKILL.md` 写入 `global_review.json`。
+   完整翻译后审计并定稿：
+
+   ```bash
+   python /skills/weekly-skill/scripts/translation_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --coverage-json /app/work/coverage.json --output /app/output --finalize
+   ```
+
+中间保存部分成果时在审计命令中增加 `--allow-partial`。部分结果仍返回非零状态，不能宣称完成。
+详细批次 JSON、语义复核字段、术语变体和译文新增数字的例外格式见 `SKILL.md`。
+
+## 主要产物
+
+| 文件 | 内容 |
+|---|---|
+| `result.json` | 真实 `case_id`、当前案例契约字段、状态、证据和不确定性 |
+| `translation.md` | 可编辑双语文本，保留块、单元、段号、页码和源句定位 |
+| `glossary.csv` | 术语来源、译名、实际出现次数、一致次数及获批变体 |
+| `coverage.json` | 每个源块的翻译、排除或未解决状态及任务依据 |
+| `translation_review.json` | 机械错误、待复核项、逐段 Agent 语义记录和实测指标 |
+| `validation.json` / `run_log.txt` | 本地契约与证据校验结果、运行限制 |
+
+术语变更后，可用旧词表生成受影响单元候选清单：
 
 ```bash
-python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work
+python /skills/weekly-skill/scripts/translation_plan.py glossary-impact --work-dir /app/work --previous-glossary /app/work/glossary.previous.json
 ```
 
-然后按 `SKILL.md` 读取 `/app/work/material_manifest.json`、原文和 `/input/task.md`，
-先确认真实 `output_contract`，再逐段翻译、维护术语表、核对数字与引用，写入
-`/app/work/semantic_draft.json`。最后执行：
+版本变化会使旧 checkpoint 失效；只有完成全篇复核后才能更新各批次的 `glossary_version`。
+
+## 可核验指标与对照
+
+审计直接计算源块覆盖率、术语出现次数与一致率、待复核项数量，不估算语义质量。
+对同一案例的两次真实运行，可比较：
 
 ```bash
-python /skills/weekly-skill/scripts/translation_audit.py --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --coverage-json /app/work/coverage.json --output /app/output --finalize
+python /skills/weekly-skill/scripts/translation_compare.py --baseline /path/baseline/translation_review.json --candidate /path/candidate/translation_review.json --output /app/work/translation_ab.json
 ```
 
-`prepare` 不是“一键翻译”。中间必须由 Agent 做语义工作。最终得到
-`result.json`、`validation.json`、`run_log.txt`、完整双语 `translation.md` 和 `translation_review.json`。
+可选 stats JSON 只接收真实记录：`wall_seconds`、`model_requests`、`input_tokens`、`output_tokens`、
+`manual_corrections`、`human_relation_accuracy` 和 `human_factual_accuracy`。缺失数据不补造；
+机械一致性不等于语义正确，对照结果也不是官方得分。
 
-第三版审计会阻止漏段、重复段、空译文、源文不符、数字/公式/单位/URL/DOI 缺漏被当作完整翻译。本次覆盖 Unicode 负号、上下标、希腊/数学符号、定界及普通等式、°C/℃ 和常见 Unicode 单位，也会拒绝译文新增数字或数字上下标。正常引用本地化与“Figure→图”只是人工核对警告。术语表目标译名未覆盖所有实际出现位置时是阻断错误；如确需变体，必须在 `variant_blocks` 中逐个填写真实块 ID 和已复核的理由，不能用无来源的豁免绕过检查。`cat` 不会误匹配 `Catalyst`，中文术语仍按连续短语匹配。若契约字段不叫 `segments`，通过 `--segments-json /app/work/segments.json` 提供同一对齐数组，不修改官方字段。缺漏时使用 `--allow-partial` 保存并标记部分完成，不能宣称成功。
+## 最小接口示意（虚构，非正式案例）
 
-审计直接读取契约声明的 `glossary` / `terminology` / `terminology_table` / `bilingual_terminology` / `term_mapping` 等术语字段，也支持等长的 `english_terms` + `chinese_terms` 或 `source_terms` + `target_terms`；条目中可使用 `english_term`、`source_term`、`chinese_term`、`target_term` 等别名。机械重写 `translation_review.json` 时会保留草稿或原 Agent 审核中的 `semantic_checks`。草稿、segments 或 coverage JSON 缺失/损坏会返回 2、写失败审核，并使旧的最终成功状态失效；不会 traceback 后保留假成功。
+输入原文块为 `"The control remained unchanged."`，实际任务要求英译中并保留双语对照。
+Agent 在批次 checkpoint 中给出译文“对照组保持不变。”，完成意义、否定、限定、指代和逻辑关系复核。
+合并器恢复原块 ID、精确偏移和源句 ID；审计通过后，`translation.md` 同时显示原文与译文，
+`result.json` 使用当前案例的真实契约字段。该示例仅说明接口，不是任何固定案例的答案。
 
-若任务明确排除了参考文献或某些辅助字段，用 `/app/work/coverage.json` 对**所有**源块逐项登记 `translate` / `excluded` / `unresolved`；排除项必须写明 `reason` 和实际 `task_basis`，并在审计命令中增加 `--coverage-json /app/work/coverage.json`。工具会把同一清单保存为 `/app/output/coverage.json`，供最终门控和交付复核。不要删改原 manifest 或把术语表误当成正文漏译。完整草稿必须提供 Agent 实际填写的非空 `semantic_checks`，机械审计不会代做语义判断。
+## 依赖与限制
 
-## 相比第一版的改动
-
-- 提供明确的草稿入口与最终校验，不再要求手工覆盖 `result.json`。
-- 保留真实段号、来源文件和页码；不另造示例 `case_id`。
-- 术语覆盖标题、正文、图注和结论；核对数字、单位、公式、否定与引用。
-- 遇到扫描件、错序、缺字、语言混杂时，记录未解决项，不假装已识别。
-
-## 最小接口示意（虚构，非正式答案）
-
-输入：`case.json` 含 `case_id`，正文块为 `"The control remained unchanged."`，`task.md` 要求完整双语翻译。Agent 建立该块与输出段落的对应，译文示意为“对照组保持不变。”，并保留源块 ID。`result.json` 使用真实 `output_contract` 字段，`translation.md` 含源文/译文，`translation_review.json` 记录覆盖、术语、数字和否定的实际检查。这里只展示接口，不是任何正式案例内容。
-
-## 依赖与边界
-
-Python 3.10+ 标准库即可运行接口和测试。PDF 优先调用环境中已有的
-`pdftotext`，或使用已安装的 `pypdf`/`fitz`；脚本不会偷偷安装依赖。
-OCR、栏序、图片公式和复杂表格必须由 Agent 按 `environment/resources.yaml`
-提供的工具渲染核验。共用 `common/` 模块必须随此 Skill 保留。
+- 通用准备、计划、合并和审计仅需 Python 3.10+ 标准库。
+- PDF 坐标与预览分别需要 `pdftotext -bbox-layout` 和 `pdftoppm`；脚本不会静默安装依赖。
+- PDF 栏序、跨栏、公式和页眉页脚均为候选。跨页续接只标记并携带上下文，不自动合并。
+- 脚本不执行 OCR、视觉判断或表格语义还原；空白/稀疏文字层必须调用实际 OCR 工具或标记未解决。
+- Agent 的 `pass` 记录是语义复核声明，脚本只能检查其完整性，不能替代人工或模型回读。
+- 官方模型请求、时间与固定案例表现须以平台真实轨迹为准；本目录不包含正式案例、白板或预生成答案。
