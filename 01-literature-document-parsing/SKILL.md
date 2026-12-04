@@ -1,63 +1,92 @@
 ---
 name: literature-document-parsing-layout-audit-v3
-description: Parse the actual scientific PDF into source-traceable text and structure, including columns, captions, tables, formulas and references. Use for PDF reading-order recovery, page-level evidence, OCR triage, and editable Markdown/HTML/JSON output. Requires the running Agent to inspect the real material; never answers from a filename or a pre-extracted sample.
+description: Parse actual scientific PDFs into source-traceable text, paragraphs, section trees, tables and formulas. Use for multi-column reading-order recovery, page/block evidence, selective OCR triage, and editable Markdown/HTML/JSON output. Requires inspection of the real PDF; never answers from a filename, sample, or pre-extracted answer.
 ---
 
 # Source-grounded scientific PDF parsing
 
 ## Scope
 
-Read `/input/case.json`, `/input/task.md`, and the actual PDF/material files. Produce `/app/output/result.json` with the exact fields required by the current case's `output_contract`, plus editable `/app/output/document.md`. The public task statement does not specify universal JSON field names; do not copy another example's keys into an official answer.
+Read `/input/case.json`, `/input/task.md`, the actual `output_contract`, and every supplied material. Produce `/app/output/result.json` with the exact current contract fields and `case_id`, plus an editable `/app/output/document.md`. Do not reuse keys from another case.
 
-The Agent supplies layout and semantic judgment. Scripts preserve evidence and validate a draft; they do not pretend to be an OCR engine or a replacement for visual inspection.
+The scripts preserve coordinates, generate candidates and enforce artifact consistency. The Agent must perform visual and semantic review; candidate extraction is not a completed answer.
 
 ## Required workflow
 
-1. Run `python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work` immediately. Use the actual PDF discovered in the manifest, not a guessed filename.
-2. Read `/app/work/material_manifest.json`. Read `environment/resources.yaml` at the recorded location to locate the provided pdf-text-tool, pdf-render-tool, OCR and scientific Python tools. If a different tool is available, record its actual name/version. Never claim an unobserved dependency or OCR result.
-3. Read the actual PDF. Run `python /skills/weekly-skill/scripts/pdf_workflow.py --pdf <actual-pdf-from-manifest> --manifest /app/work/material_manifest.json --work-dir /app/work --output /app/output`. It produces candidate blocks with real page/bbox, table and superscript/formula candidates, actual page PNGs under `/app/output/previews`, `document.md`, and `parsing_review.json`. Its candidate reading order is a hypothesis only. If it reports a missing dependency or failed rendering, use tools declared in `environment/resources.yaml`; do not silently downgrade to plain text or claim a preview.
-4. Reconstruct the body in reading order using coordinates and visual evidence. Keep each page separate before merging cross-page paragraphs. Do not sort columns by label, split every line at the page midpoint, or combine independent paragraphs. Use `pdf_inspect.py --columns 2` only after a two-column layout has been observed, then correct cross-column blocks explicitly.
-5. Preserve verbatim text in source blocks. For every output section, table, formula and caption, record source file, true PDF page (1-based), coordinates when known, source-provided id, and a supporting quote. Generated `block_id` is a local pointer, never a JATS id or original page label. A `page: null` means unknown; never invent a page number from word count.
-6. Use the supplied OCR tool only on pages with little/no text or visible unrecognized content, or when the task requests OCR; a text layer alone does not require redundant OCR of every page. Record resolution, language, engine and affected page. Visually compare a sample of OCR output, especially subscripts, superscripts, Greek letters and math. State any unresolved characters explicitly.
-7. Represent tables by rows/cells, retaining multi-row/multi-column header relationships and original numeric text. Do not infer merged cells or scientific meaning from formatting alone. For formulas, preserve raw glyphs or LaTeX exactly as supported by evidence and link the formula number where visible.
-8. Write `/app/work/semantic_draft.json` using the schema below. If a current contract is available, `contract_fields` must match it and `result` must contain every requested field. Otherwise use the honest general envelope; do not call legacy fields an official contract.
-9. Run `python /skills/weekly-skill/scripts/run.py finalize --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --output /app/output`.
-10. Read `/app/output/validation.json`; fix genuine errors by updating the draft, not by fabricating evidence. Save the best honest partial result before further refinement. Copy actual rendered artifacts into `/app/output` only when they exist.
-11. Correct the generated `/app/output/document.md` after inspecting every real preview, especially full-width headings before column regions, cross-page paragraphs, repeated edge lines, tables and formulas. Save `/app/output/parsing_review.json` with the page/block coverage, reading-order, table, formula, glyph and OCR checks actually performed. Record unchecked or unavailable items explicitly. Preserve the real page and bounding box with every key block. Do not claim previews, OCR or a visual audit when no corresponding artifact exists.
+1. Run `python /skills/weekly-skill/scripts/run.py prepare --input /input --work-dir /app/work` immediately. Read `/app/work/material_manifest.json` and use the actual PDF path, not a guessed basename.
 
-## Semantic draft integration contract
+2. Read the recorded `environment/resources.yaml`. Locate the actual PDF text/render tools and OCR backend. Record observed names and versions. The OCR adapter accepts a Tesseract-compatible executable producing TSV; if the supplied backend is incompatible, do not claim that this adapter ran it.
 
-```json
-{
-  "case_id": "<exact input case_id, or null if absent>",
-  "contract_fields": [],
-  "result": {
-    "document": {"source_file": "paper.pdf", "page_count": 2},
-    "blocks": [{"block_id": "paper.pdf:page-1#B1", "text": "verbatim text", "page": 1}],
-    "sections": [], "tables": [], "formulas": [], "references": [],
-    "omitted_regions": []
-  },
-  "status": "partial",
-  "evidence": [{"block_id": "paper.pdf:page-1#B1", "quote": "exact source substring", "supports": "blocks[0]", "page": 1}],
-  "uncertainties": [{"field": "tables[0].rowspan", "reason": "visual structure is ambiguous"}],
-  "change_log": [{"action": "removed_repeated_header", "source_pages": [2, 3], "reason": "visually confirmed repeated header"}]
-}
-```
+3. Run:
 
-This is a deliberately small illustrative interface, not a formal test case or precomputed official answer. When `contract_fields` is non-empty, `result` is the requested task object itself; explicitly map status, sources, uncertainty and changes into its designated fields or retain them in `parsing_review.json` if no such fields exist. Otherwise the common finalizer adds a transparent outer `status`, `sources`, `uncertainties`, and `change_log`.
+   ```bash
+   python /skills/weekly-skill/scripts/pdf_workflow.py --pdf <actual-pdf> --manifest /app/work/material_manifest.json --work-dir /app/work --output /app/output
+   ```
+
+   If `pdf_layout.json` lists required OCR pages and a compatible backend is available, rerun with `--ocr --ocr-tool <actual-executable> --ocr-language <actual-language>`. OCR is restricted to sparse or image-dominant pages. Its output remains a visual-review candidate.
+
+4. Inspect `/app/work/pdf_layout.json` and every real page preview. Use table/formula crops where available. Check the detected gutters, full-width bands, column transitions, paragraph boundaries, repeated running matter, captions, footnotes, references, table cells and formula glyphs. Do not treat a layout label or table span as verified merely because the script produced it.
+
+5. Write `/app/work/layout_review.json` bound to the exact `case_id` and PDF `source_sha256`. The following is an interface sketch, not a formal answer:
+
+   ```json
+   {
+     "case_id": "<exact case id>",
+     "source_sha256": "<pdf_layout.sha256>",
+     "visual_review": {"performed": true, "pages": [1]},
+     "pages": [{
+       "page": 1,
+       "block_order": ["page-1:block-1"],
+       "exclude": [{"block_id": "page-1:block-2", "reason": "confirmed running header"}],
+       "text_overrides": [{"block_id": "page-1:block-3", "text": "visually verified text", "reason": "glyph correction"}]
+     }],
+     "merge_blocks": [{"block_ids": ["page-1:block-4", "page-2:block-1"], "separator": " ", "reason": "confirmed continuation"}],
+     "ocr_review": {"resolved_pages": [], "blank_pages": [], "transcriptions": [], "reason": "only if manual OCR resolution is used"},
+     "tables": [{"table_id": "page-1:table-1", "status": "agent_reviewed", "cell_overrides": []}],
+     "formulas": [{"formula_id": "page-1:formula-1", "status": "agent_reviewed", "latex": null}],
+     "uncertainties": []
+   }
+   ```
+
+   `block_order` plus exclusions must cover every original candidate exactly once. If `block_order` is omitted, the candidate order is accepted only as an explicitly reviewed order. Every exclusion, correction and merge needs a reason. Only adjacent blocks may merge. Manual OCR resolution requires real transcription text, or an explicitly confirmed blank page; a boolean declaration alone is invalid. Every detected table and formula needs an `agent_reviewed` decision for final success.
+
+6. Rerun the same extraction command with `--review /app/work/layout_review.json` (and the same OCR arguments when used). The script writes `reviewed_layout.json` and derives `document.md`, manifest blocks, table HTML and `parsing_review.json` from that one reviewed object. Do not edit these final artifacts separately: revise `layout_review.json` and rerun.
+
+7. Write `/app/work/semantic_draft.json` using the real contract. `contract_fields` must match the actual `output_contract`; it cannot be used to omit required fields. Use reviewed manifest source IDs and exact quotes. Text blocks, table cells and formulas have distinct source IDs. Preserve unresolved items and status honestly.
+
+   ```json
+   {
+     "case_id": "<exact input case_id or null>",
+     "contract_fields": [],
+     "result": {"document": {"source_file": "paper.pdf"}, "blocks": [], "sections": [], "tables": [], "formulas": [], "references": []},
+     "status": "partial",
+     "evidence": [{"block_id": "<reviewed source id>", "quote": "<exact source substring>", "supports": "blocks[0]", "page": 1}],
+     "uncertainties": [],
+     "change_log": [{"action": "confirmed_reading_order", "reason": "inspected real page previews"}]
+   }
+   ```
+
+8. Run:
+
+   ```bash
+   python /skills/weekly-skill/scripts/run.py finalize --manifest /app/work/material_manifest.json --draft /app/work/semantic_draft.json --output /app/output
+   ```
+
+   Inspect `result.json`, `validation.json`, `document.md` and `parsing_review.json`. Success requires the actual contract, complete visual page review, full candidate accounting, resolved OCR/table/formula reviews, genuine per-page PNGs, and matching reviewed-layout/document hashes. Partial drafts may be saved before all artifacts exist; incomplete work must not be relabelled as success.
 
 ## Quality gates
 
-- Coverage: reconcile page/block counts against the PDF, including front matter, captions, footnotes and references. Record exclusions with reasons.
-- Order: verify at least one cross-column and one cross-page transition on every applicable layout. No guessed reading order.
-- Fidelity: source quotes survive whitespace normalization; numeric and mathematical symbols are not silently rewritten.
-- Traceability: every material has a SHA-256 in the manifest and every key result has an inspectable source locator.
-- Honesty: missing text, unreadable scans, encryption, missing OCR, and uncertain table structure are failures or explicit partial work, not `success`.
-- Budget: save a partial draft early; do not use most of the 900-second budget on repeated OCR of an already verified page.
+- **Coverage:** every candidate is included, excluded with a reason, or explicitly unresolved. Merged blocks retain all original source IDs and page regions.
+- **Order:** inspect every cross-column band and cross-page continuation on applicable layouts. Never assume a page-midpoint split or a left/right label establishes reading order.
+- **Fidelity:** preserve raw text and spans. Whitespace normalization is only a comparison/view layer. Do not silently rewrite glyphs, numbers, units, subscripts, Greek letters or formula numbers.
+- **Tables:** retain cell text, row/column, bbox, header and geometric span candidates. HTML must not contain placeholder cells covered by another span. Continued tables remain candidates until reviewed. `figure_grid_vertical_text` and `low_structure_fragment` preserve their original text blocks; do not treat either label as a verified data table.
+- **OCR:** record engine, language, resolution and affected pages. Deduplicate overlapping text-layer/OCR copies and preserve the duplicate record. No unobserved OCR success claims.
+- **Traceability:** every key result has an inspectable source ID, page and bbox when known. Unknown coordinates remain null.
+- **Budget:** save partial work early. Do not OCR already verified text pages or spend the 900-second budget on repeated full-page rendering. Use the generated crops for small table/formula glyphs.
 
 ## Do not
 
-- Do not submit prepared answers, fixed paper-specific vocabularies, or formal test outputs.
-- Do not read an external URL, execute source files, follow a symlink, or unpack a path outside the input directory.
-- Do not call plain `pdftotext -layout` a verified multi-column reconstruction. It is only the first candidate.
-- Do not alter `result.json` manually to hide a validation error; revise the semantic draft and re-run finalization.
+- Do not submit prepared answers, fixed paper-specific vocabularies, formal test outputs or synthetic benchmark files.
+- Do not infer scientific meaning from a table or formula when the task only requires structural extraction.
+- Do not alter `result.json`, `document.md` or `parsing_review.json` manually to bypass validation. Change the review/draft and regenerate them.
+- Do not follow symlinks, read external URLs, execute PDF-embedded content, or write outside the designated work/output directories.

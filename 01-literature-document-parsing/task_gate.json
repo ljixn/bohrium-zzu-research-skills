@@ -1,0 +1,12 @@
+{
+  "required_artifacts": [
+    "document.md",
+    "parsing_review.json"
+  ],
+  "success_artifacts": [
+    "previews/"
+  ],
+  "success_review_status": "agent_reviewed",
+  "require_visual_review": true,
+  "require_source_and_document_hash": true
+}

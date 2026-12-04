@@ -41,11 +41,15 @@ def atomic_write(path: Path, content: str) -> None:
 
 
 def dump_json(path: Path, value: object) -> None:
-    atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+
+
+def reject_json_constant(value):
+    raise ValueError(f"Non-finite JSON number is not allowed: {value}")
 
 
 def load_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    return json.loads(path.read_text(encoding="utf-8-sig"), parse_constant=reject_json_constant)
 
 
 def text_value(value) -> str:
@@ -64,14 +68,20 @@ def text_value(value) -> str:
 
 
 def case_id_of(value):
+    if isinstance(value, list):
+        for item in value:
+            found = case_id_of(item)
+            if found is not None:
+                return found
+        return None
     if isinstance(value, dict):
-        if isinstance(value.get("case"), list):
-            return case_id_of(value["case"])
+        if isinstance(value.get("case"), (dict, list)):
+            nested = case_id_of(value["case"])
+            if nested is not None:
+                return nested
         for key in ("case_id", "caseId", "id"):
             if isinstance(value.get(key), (str, int)) and str(value[key]).strip():
                 return str(value[key]).strip()
-        if isinstance(value.get("case"), dict):
-            return case_id_of(value["case"])
     return None
 
 
@@ -81,7 +91,7 @@ def resolve_case(root: Path):
         return None, None, [f"Input case not found: {path}"]
     try:
         case = load_json(path)
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
         return None, path, [f"Cannot read case.json: {type(exc).__name__}: {exc}"]
     while isinstance(case, list) and len(case) == 1:
         case = case[0]
@@ -512,6 +522,16 @@ def source_map(manifest):
             if material.get("document_id"):
                 source["document_id"] = material["document_id"]
             mapping[block["block_id"]] = source
+        for table in material.get("tables", []):
+            for cell in table.get("cell_records", []):
+                if cell.get("text"):
+                    mapping[f"{material['path']}:{cell['cell_id']}"] = {
+                        **cell, "kind": "table_cell", "source_file": material["path"],
+                        "table_id": table["table_id"]}
+        for formula in material.get("formulas", []):
+            if formula.get("text"):
+                mapping[f"{material['path']}:{formula['formula_id']}"] = {
+                    **formula, "kind": "formula", "source_file": material["path"]}
     return mapping
 
 
