@@ -244,12 +244,63 @@ def paragraph_id(element, fallback):
 
 
 def xml_blocks(path: Path, label=None):
+    """Extract JATS blocks with their nearest sec/title context.
+
+    Section titles are metadata blocks in document order.  Content blocks inherit
+    the section title, nesting level, path and source-supplied section id; a
+    generated section_key only provides a stable local grouping pointer.
+    """
     root = ET.parse(path).getroot()
     label = label or path.name
     blocks = []
     parents = {child: parent for parent in root.iter() for child in parent}
-    for index, element in enumerate(root.iter(), 1):
+    section_keys = {}
+    section_contexts = {}
+
+    def context_for(element):
+        sections = []
+        current = element if local_name(element) == "sec" else parents.get(element)
+        while current is not None:
+            if local_name(current) == "sec":
+                sections.append(current)
+            current = parents.get(current)
+        sections.reverse()
+        if not sections:
+            return None
+        nearest = sections[-1]
+        if nearest not in section_contexts:
+            for section in sections:
+                if section not in section_keys:
+                    section_keys[section] = f"{label}#S{len(section_keys) + 1}"
+            path = []
+            for section in sections:
+                title = next((" ".join("".join(child.itertext()).split())
+                              for child in section if local_name(child) == "title"), "")
+                path.append({"section_id": paragraph_id(section, None),
+                             "section_key": section_keys[section], "title": title or None})
+            section_contexts[nearest] = {
+                "chapter": path[-1]["title"], "section": path[-1]["title"],
+                "section_id": path[-1]["section_id"],
+                "section_key": section_keys[nearest], "section_level": len(sections),
+                "section_path": path,
+            }
+        return section_contexts[nearest]
+
+    for element in root.iter():
         name = local_name(element)
+        context = context_for(element)
+        if name == "sec":
+            title = next((" ".join("".join(child.itertext()).split())
+                          for child in element if local_name(child) == "title"), "")
+            if title:
+                section_id = paragraph_id(element, None)
+                blocks.append({
+                    "block_id": section_keys[element] + ".title",
+                    "source_id": section_id, "paragraph_id": None,
+                    "kind": "metadata", "text": title,
+                    "page": None, "bbox": None, **(context or {}),
+                })
+            continue
         if name not in {"p", "caption", "table-wrap", "fig",
                         "disp-formula", "ref", "abstract", "article-title"}:
             continue
@@ -265,13 +316,14 @@ def xml_blocks(path: Path, label=None):
         if not text:
             continue
         blocks.append({
-            "block_id": f"{label}#B{len(blocks) + 1}",
+            "block_id": f"{label}#B{sum(block.get('kind') != 'metadata' for block in blocks) + 1}",
             "source_id": paragraph_id(element, None),
             "paragraph_id": paragraph_id(element, None) if name == "p" else None,
             "kind": name,
             "text": text,
             "page": None,
             "bbox": None,
+            **(context or {}),
         })
     return blocks
 
@@ -376,30 +428,48 @@ def command_output(command, cwd, timeout=60):
     return completed.returncode, completed.stdout, completed.stderr
 
 
+def _python_pdf_blocks(path: Path, warnings: list[str]):
+    """Try optional Python extractors after pdftotext is unavailable or fails."""
+    for module in ("pypdf", "fitz"):
+        try:
+            imported = __import__(module)
+            if module == "fitz":
+                with imported.open(path) as document:
+                    pages = [page.get_text() or "" for page in document]
+            else:
+                pages = [page.extract_text() or "" for page in imported.PdfReader(str(path)).pages]
+            return [{"page": number, "text": text, "extraction": module + " (candidate; visually verify columns)"}
+                    for number, text in enumerate(pages, 1)]
+        except Exception as exc:
+            warnings.append(f"PDF fallback {module} failed for {path.name}: {type(exc).__name__}")
+    return None
+
+
 def pdf_blocks(path: Path, work_dir: Path, warnings: list[str]):
     tool = shutil.which("pdftotext")
-    if not tool:
-        for module in ("pypdf", "fitz"):
-            try:
-                imported = __import__(module)
-                if module == "fitz":
-                    pages = [page.get_text() for page in imported.open(path)]
-                else:
-                    pages = [page.extract_text() or "" for page in imported.PdfReader(str(path)).pages]
-                return [{"page": number, "text": text, "extraction": module}
-                        for number, text in enumerate(pages, 1)]
-            except Exception as exc:
-                warnings.append(f"PDF fallback {module} failed for {path.name}: {type(exc).__name__}")
-        warnings.append(f"No PDF text extractor available for {path.name}; inspect environment/resources.yaml and use the provided pdf-text-tool.")
-        return []
-    target = work_dir / (path.stem + ".pdftotext.txt")
-    code, _, error = command_output([tool, "-layout", "-enc", "UTF-8", str(path), str(target)], work_dir)
-    if code != 0 or not target.is_file():
-        warnings.append(f"pdftotext failed for {path.name}: {error.decode('utf-8', 'replace')[:500]}")
-        return []
-    text = target.read_text(encoding="utf-8", errors="replace")
-    return [{"page": number, "text": page, "extraction": "pdftotext -layout (candidate; visually verify columns)"}
-            for number, page in enumerate(text.split("\f")) if page.strip()]
+    if tool:
+        target = work_dir / (path.stem + ".pdftotext.txt")
+        try:
+            code, _, error = command_output([tool, "-layout", "-enc", "UTF-8", str(path), str(target)], work_dir)
+        except (OSError, subprocess.SubprocessError) as exc:
+            code, error = 1, str(exc).encode("utf-8", "replace")
+        if code == 0 and target.is_file():
+            text = target.read_text(encoding="utf-8", errors="replace")
+            pages = [{"page": number, "text": page,
+                      "extraction": "pdftotext -layout (candidate; visually verify columns)"}
+                     for number, page in enumerate(text.split("\f"), 1)]
+            if any(page["text"].strip() for page in pages):
+                return pages
+            warnings.append(f"pdftotext returned empty text for {path.name}; trying Python fallbacks.")
+        else:
+            warnings.append(f"pdftotext failed for {path.name}: {error.decode('utf-8', 'replace')[:500]}")
+    else:
+        warnings.append(f"pdftotext unavailable for {path.name}; trying Python fallbacks.")
+    pages = _python_pdf_blocks(path, warnings)
+    if pages is not None:
+        return pages
+    warnings.append(f"No PDF text extractor succeeded for {path.name}; inspect environment/resources.yaml and use the provided pdf-text-tool or OCR.")
+    return []
 
 
 def read_material(path: Path, root: Path, work_dir: Path, warnings):
@@ -415,7 +485,12 @@ def read_material(path: Path, root: Path, work_dir: Path, warnings):
         for page in pages:
             blocks.extend(text_blocks(page["text"], f"{relative}:page-{page['page']}", {
                 "page": page["page"], "extraction": page["extraction"]}))
-        return {"path": relative, "type": "pdf", "pages": pages, "blocks": blocks}
+        has_text = any(block.get("text", "").strip() for block in blocks)
+        quality = "extracted_candidate_requires_review" if has_text else "empty_or_unavailable_requires_ocr_or_visual_review"
+        return {"path": relative, "type": "pdf", "pages": pages, "blocks": blocks,
+                "parse_status": "text_extracted_candidate" if has_text else "needs_ocr",
+                "text_quality": quality, "needs_ocr": not has_text,
+                "column_order_status": "not_automatically_verified"}
     raw = path.read_text(encoding="utf-8-sig")
     if len(raw) > MAX_TEXT_CHARS:
         warnings.append(f"Material exceeds {MAX_TEXT_CHARS} characters: {relative}; split it before semantic processing.")
