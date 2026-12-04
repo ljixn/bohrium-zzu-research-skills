@@ -1,13 +1,13 @@
 {
-  "required_artifacts": ["document.md", "parsing_review.json"],
-  "primary_artifacts": ["document.md"],
-  "success_artifacts": ["previews/"],
-  "json_rules": [
-    {
-      "path": "parsing_review.json",
-      "case_id": true,
-      "forbid_status": ["failed", "error"],
-      "required_true": ["visual_review.performed"]
-    }
-  ]
+  "required_artifacts": [
+    "document.md",
+    "parsing_review.json"
+  ],
+  "success_artifacts": [
+    "previews/"
+  ],
+  "success_review_status": "agent_reviewed",
+  "require_visual_review": true,
+  "require_source_and_document_hash": true,
+  "allow_partial_before_artifacts": true
 }

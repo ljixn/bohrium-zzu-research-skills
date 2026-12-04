@@ -9,8 +9,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import sys
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -57,10 +59,23 @@ def contract_fields(contract):
     return normalized_fields
 
 
+def nonfinite_paths(value, path="$"):
+    if isinstance(value, float) and not math.isfinite(value):
+        return [path]
+    if isinstance(value, dict):
+        return [found for key, item in value.items() for found in nonfinite_paths(item, f"{path}.{key}")]
+    if isinstance(value, list):
+        return [found for index, item in enumerate(value) for found in nonfinite_paths(item, f"{path}[{index}]")]
+    return []
+
+
 def validate_draft(draft, manifest):
     errors, warnings = [], []
     if not isinstance(draft, dict):
         return ["Draft must be one JSON object."], warnings
+    invalid_numbers = nonfinite_paths(draft)
+    if invalid_numbers:
+        errors.append("Draft contains non-finite numbers: " + ", ".join(invalid_numbers[:10]))
     expected_id = manifest.get("case_id")
     if expected_id is not None and draft.get("case_id") != expected_id:
         errors.append("Draft case_id does not equal the input case_id.")
@@ -127,7 +142,10 @@ def validate_draft(draft, manifest):
 def make_result(draft, manifest):
     supplied = draft.get("result")
     official = contract_fields(manifest.get("output_contract"))
-    declared = official or contract_fields(draft.get("contract_fields"))
+    supplied_fields = contract_fields(draft.get("contract_fields"))
+    if official and "contract_fields" in draft and set(supplied_fields) != set(official):
+        raise ValueError("Draft contract_fields do not match the actual output_contract")
+    declared = official or supplied_fields
     if declared:
         if not isinstance(supplied, dict):
             raise ValueError("A contracted draft result must be an object.")
@@ -175,6 +193,107 @@ def check_edit_protection(draft, manifest):
                                    (r"\$[^$\n]+\$|\\(?:begin|end)\{[^}]+\}", "math delimiter")):
                 if re.findall(pattern, original) != re.findall(pattern, polished):
                     errors.append(f"Edit {index} changes protected {label} content.")
+    return errors
+
+
+def valid_png(path):
+    """Validate PNG chunks, CRCs and compressed image data, not only IEND."""
+    try:
+        if not path.is_file() or path.is_symlink() or path.stat().st_size < 45:
+            return False
+        data = path.read_bytes()
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return False
+        offset = 8
+        idat = []
+        header = ended = False
+        while offset < len(data):
+            length = int.from_bytes(data[offset:offset + 4], "big")
+            kind = data[offset + 4:offset + 8]
+            start, end = offset + 8, offset + 8 + length
+            if end + 4 > len(data):
+                return False
+            payload = data[start:end]
+            expected_crc = int.from_bytes(data[end:end + 4], "big")
+            if (zlib.crc32(kind + payload) & 0xffffffff) != expected_crc:
+                return False
+            if not header:
+                if kind != b"IHDR" or length != 13:
+                    return False
+                header = True
+                if int.from_bytes(payload[:4], "big") == 0 or int.from_bytes(payload[4:8], "big") == 0:
+                    return False
+            elif kind == b"IHDR":
+                return False
+            if kind == b"IDAT":
+                idat.append(payload)
+            offset = end + 4
+            if kind == b"IEND":
+                ended = length == 0 and offset == len(data)
+                break
+        if not header or not idat or not ended:
+            return False
+        zlib.decompress(b"".join(idat))
+        return True
+    except (OSError, ValueError, IndexError, zlib.error):
+        return False
+
+
+def check_pdf_task_gate(gate, draft, manifest, output, manifest_path):
+    """Bind final success to the reviewed PDF artifacts, not prose claims."""
+    if draft.get("status") != "success":
+        return []
+    errors = []
+    review_path = output / "parsing_review.json"
+    document_path = output / "document.md"
+    if not review_path.is_file() or not document_path.is_file():
+        return errors
+    try:
+        review = load_json(review_path)
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+        return [f"Task gate: parsing_review.json is unreadable: {type(exc).__name__}: {exc}"]
+    if review.get("case_id") != manifest.get("case_id"):
+        errors.append("Task gate: parsing review case_id does not match the input")
+    matching_sources = [material for material in manifest.get("materials", [])
+                        if material.get("type") == "pdf" and material.get("sha256") == review.get("source_sha256")]
+    if gate.get("require_source_and_document_hash", True) and len(matching_sources) != 1:
+        errors.append("Task gate: parsing review must identify exactly one input PDF by SHA-256")
+    if review.get("status") != gate.get("success_review_status", "agent_reviewed"):
+        errors.append("Task gate: success requires an agent-reviewed layout")
+    visual = review.get("visual_review") or {}
+    page_count = review.get("page_count", 0)
+    if gate.get("require_visual_review") and not visual.get("performed"):
+        errors.append("Task gate: success requires actual visual review")
+    if set(visual.get("pages", [])) != set(range(1, page_count + 1)):
+        errors.append("Task gate: visual review does not cover every PDF page")
+    coverage = review.get("coverage") or {}
+    if (coverage.get("unresolved_blocks") or coverage.get("unreviewed_tables")
+            or coverage.get("unreviewed_formulas") or (review.get("ocr") or {}).get("unresolved_pages")):
+        errors.append("Task gate: unresolved blocks, OCR pages, tables or formulas remain")
+    if coverage.get("candidate_blocks") != coverage.get("included_blocks", 0) + coverage.get("excluded_blocks", 0):
+        errors.append("Task gate: candidate coverage accounting is inconsistent")
+    reviewed_layout = manifest_path.parent / "reviewed_layout.json"
+    if not reviewed_layout.is_file():
+        errors.append("Task gate: reviewed_layout.json is missing")
+    elif gate.get("require_source_and_document_hash", True):
+        actual = hashlib.sha256(reviewed_layout.read_bytes()).hexdigest()
+        if review.get("reviewed_layout_sha256") != actual:
+            errors.append("Task gate: reviewed_layout.json hash does not match parsing_review.json")
+    if gate.get("require_source_and_document_hash", True):
+        actual_document_hash = hashlib.sha256(document_path.read_bytes()).hexdigest()
+        if review.get("document_sha256") != actual_document_hash:
+            errors.append("Task gate: document.md changed after the reviewed artifacts were generated")
+    pages = review.get("pages", [])
+    if not isinstance(pages, list) or {page.get("page") for page in pages if isinstance(page, dict)} != set(range(1, page_count + 1)):
+        errors.append("Task gate: reviewed page inventory does not cover every PDF page")
+        pages = []
+    if "previews/" in gate.get("success_artifacts", []):
+        for page in pages:
+            preview = page.get("preview")
+            relative = Path(preview) if isinstance(preview, str) else None
+            if (relative is None or relative.is_absolute() or ".." in relative.parts
+                    or not valid_png(output / relative)):
+                errors.append(f"Task gate: page {page.get('page')} lacks a safe, complete genuine PNG preview")
     return errors
 
 
@@ -357,6 +476,9 @@ def any_required_artifact_present(draft, output):
 
 def preserve_failed_draft(result, draft, case_id, errors):
     """Retain real work without presenting an invalid draft as successful."""
+    if isinstance(draft, dict) and nonfinite_paths(draft):
+        result["preserved_draft_status"] = "rejected_nonfinite_json"
+        return result
     if not isinstance(draft, dict) or not isinstance(draft.get("result"), (dict, list)):
         return result
     reason = "Semantic draft failed validation: " + " | ".join(errors)
@@ -420,13 +542,16 @@ def finalize(manifest_path: Path, draft_path: Path | None, output: Path):
                 elif result.get("status") in {"partial", "failed"}:
                     errors.append("Draft status conflicts with the status stored in result.")
                 artifact_issues = check_task_gate(gate, draft, manifest, output)
+                artifact_issues.extend(check_pdf_task_gate(gate, draft, manifest, output, manifest_path))
                 primary = gate.get("primary_artifacts", draft.get("required_artifacts", []))
                 primary_draft = dict(draft)
                 primary_draft["required_artifacts"] = primary if isinstance(primary, list) else []
                 fatal_artifact_issues = [issue for issue in artifact_issues
                                          if "another case" in issue or "unsafe" in issue]
-                if (artifact_issues and draft["status"] == "partial"
-                        and any_required_artifact_present(primary_draft, output)):
+                primary_present = any_required_artifact_present(primary_draft, output)
+                early_partial = (draft["status"] == "partial" and gate.get("allow_partial_before_artifacts") is True
+                                 and not primary_present)
+                if artifact_issues and draft["status"] == "partial" and (primary_present or early_partial):
                     errors.extend(fatal_artifact_issues)
                     warnings.extend("Partial artifact limitation: " + issue for issue in artifact_issues
                                     if issue not in fatal_artifact_issues)
